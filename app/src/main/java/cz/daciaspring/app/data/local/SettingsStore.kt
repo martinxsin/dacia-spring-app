@@ -1,0 +1,87 @@
+package cz.daciaspring.app.data.local
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.doublePreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import cz.daciaspring.app.data.api.ApiConstants
+import cz.daciaspring.app.data.api.LocaleConfig
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+
+private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "spring_control_settings"
+)
+
+data class AppSettings(
+    val locale: String = ApiConstants.DEFAULT_LOCALE,
+    val customKamereonApiKey: String = "",
+    val customGigyaApiKey: String = "",
+    val selectedVehicleVin: String? = null,
+    val widgetRefreshMinutes: Int = 30,
+    val defaultHvacTempC: Double = 21.0
+) {
+    fun resolveLocaleConfig(overrideLocale: String? = null): LocaleConfig {
+        val base = ApiConstants.localeConfigFor(overrideLocale ?: locale)
+        return base.copy(
+            kamereonApiKey = customKamereonApiKey.trim().ifEmpty { base.kamereonApiKey },
+            gigyaApiKey = customGigyaApiKey.trim().ifEmpty { base.gigyaApiKey }
+        )
+    }
+}
+
+class SettingsStore(private val context: Context) {
+
+    val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
+        AppSettings(
+            locale = prefs[KEY_LOCALE] ?: ApiConstants.DEFAULT_LOCALE,
+            customKamereonApiKey = prefs[KEY_KAMEREON_API_KEY] ?: "",
+            customGigyaApiKey = prefs[KEY_GIGYA_API_KEY] ?: "",
+            selectedVehicleVin = prefs[KEY_SELECTED_VIN],
+            widgetRefreshMinutes = prefs[KEY_WIDGET_REFRESH_MINUTES] ?: 30,
+            defaultHvacTempC = prefs[KEY_DEFAULT_HVAC_TEMP] ?: 21.0
+        )
+    }
+
+    suspend fun currentSettings(): AppSettings = settingsFlow.first()
+
+    suspend fun setLocale(locale: String) {
+        context.settingsDataStore.edit { it[KEY_LOCALE] = locale }
+    }
+
+    suspend fun setCustomKamereonApiKey(apiKey: String) {
+        context.settingsDataStore.edit { it[KEY_KAMEREON_API_KEY] = apiKey.trim() }
+    }
+
+    suspend fun setCustomGigyaApiKey(apiKey: String) {
+        context.settingsDataStore.edit { it[KEY_GIGYA_API_KEY] = apiKey.trim() }
+    }
+
+    suspend fun setSelectedVehicleVin(vin: String?) {
+        context.settingsDataStore.edit {
+            if (vin.isNullOrBlank()) it.remove(KEY_SELECTED_VIN) else it[KEY_SELECTED_VIN] = vin
+        }
+    }
+
+    suspend fun setWidgetRefreshMinutes(minutes: Int) {
+        context.settingsDataStore.edit { it[KEY_WIDGET_REFRESH_MINUTES] = minutes }
+    }
+
+    suspend fun setDefaultHvacTempC(tempC: Double) {
+        context.settingsDataStore.edit { it[KEY_DEFAULT_HVAC_TEMP] = tempC }
+    }
+
+    companion object {
+        private val KEY_LOCALE = stringPreferencesKey("locale")
+        private val KEY_KAMEREON_API_KEY = stringPreferencesKey("custom_kamereon_api_key")
+        private val KEY_GIGYA_API_KEY = stringPreferencesKey("custom_gigya_api_key")
+        private val KEY_SELECTED_VIN = stringPreferencesKey("selected_vehicle_vin")
+        private val KEY_WIDGET_REFRESH_MINUTES = intPreferencesKey("widget_refresh_minutes")
+        private val KEY_DEFAULT_HVAC_TEMP = doublePreferencesKey("default_hvac_temp")
+    }
+}

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Spring Control</string>
+    <string name="widget_name">Spring Control – Stav baterie</string>
+    <string name="widget_description">Rychlý přehled baterie, dojezdu a nabíjení vybrané Dacie Spring</string>
+</resources>
