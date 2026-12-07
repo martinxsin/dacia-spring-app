@@ -9,6 +9,7 @@ import cz.daciaspring.app.data.api.KamereonClient
 import cz.daciaspring.app.data.api.LogCategory
 import cz.daciaspring.app.data.api.NetworkException
 import cz.daciaspring.app.data.api.SpringApiException
+import cz.daciaspring.app.data.api.dto.EvSettingsDto
 import cz.daciaspring.app.data.local.SpringDao
 import cz.daciaspring.app.data.local.VehicleEntity
 import cz.daciaspring.app.data.local.VehicleSnapshotEntity
@@ -109,12 +110,20 @@ class VehicleRepository(
         val hvacDeferred = async {
             runCatching { kamereonClient.getHvacStatus(auth, vehicle.kamereonAccountId, vehicle.vin) }
         }
+        val evSettingsDeferred = async {
+            if (caps.supportsEvSettingsSchedule) {
+                runCatching { kamereonClient.getEvSettingsRaw(auth, vehicle.kamereonAccountId, vehicle.vin) }
+            } else {
+                Result.success(null)
+            }
+        }
 
         val batteryRes = batteryDeferred.await()
         val socRes = socDeferred.await()
         val cockpitRes = cockpitDeferred.await()
         val locationRes = locationDeferred.await()
         val hvacRes = hvacDeferred.await()
+        val evSettingsRes = evSettingsDeferred.await()
 
         // If any call reports AuthExpiredException, propagate so outer handler refreshes JWT once
         val allFailures = listOfNotNull(
@@ -122,7 +131,8 @@ class VehicleRepository(
             socRes.exceptionOrNull(),
             cockpitRes.exceptionOrNull(),
             locationRes.exceptionOrNull(),
-            hvacRes.exceptionOrNull()
+            hvacRes.exceptionOrNull(),
+            evSettingsRes.exceptionOrNull()
         )
         allFailures.firstOrNull { it is AuthExpiredException }?.let { throw it }
 
@@ -131,8 +141,10 @@ class VehicleRepository(
         val cockpit = cockpitRes.getOrNull()
         val location = locationRes.getOrNull()
         val hvac = hvacRes.getOrNull()
+        val evSettingsRaw = evSettingsRes.getOrNull()
 
-        val anySuccess = battery != null || soc != null || cockpit != null || location != null || hvac != null
+        val anySuccess = battery != null || soc != null || cockpit != null ||
+            location != null || hvac != null || evSettingsRaw != null
         val powerKw = battery?.chargingInstantaneousPower?.let { raw ->
             if (caps.reportsPowerInWatts) raw / 1000.0 else raw
         }
@@ -171,6 +183,7 @@ class VehicleRepository(
             internalTemperatureC = hvac?.internalTemperature ?: existing.internalTemperatureC,
             externalTemperatureC = hvac?.externalTemperature ?: existing.externalTemperatureC,
             hvacTimestamp = hvac?.lastUpdateTime ?: existing.hvacTimestamp,
+            evSettingsJson = evSettingsRaw ?: existing.evSettingsJson,
             lastFetchedEpochMs = if (anySuccess) System.currentTimeMillis() else existing.lastFetchedEpochMs,
             lastRefreshError = errorMsg,
             lastRefreshErrorIsNetwork = isNetworkErr
@@ -183,6 +196,46 @@ class VehicleRepository(
             errorMessage = errorMsg,
             isNetworkError = isNetworkErr
         )
+    }
+
+    fun parseEvSettingsOrNull(rawJson: String?): EvSettingsDto? {
+        if (rawJson.isNullOrBlank()) return null
+        return runCatching { kamereonClient.parseEvSettings(rawJson) }.getOrNull()
+    }
+
+    suspend fun refreshEvSettings(vin: String): EvSettingsDto {
+        val vehicle = requireVehicle(vin)
+        var rawJson = ""
+        executeCommandWithAuthRetry(vehicle) { auth ->
+            rawJson = kamereonClient.getEvSettingsRaw(auth, vehicle.kamereonAccountId, vin)
+        }
+        val parsed = kamereonClient.parseEvSettings(rawJson)
+        val existing = dao.getSnapshot(vin) ?: VehicleSnapshotEntity(vin = vin)
+        dao.upsertSnapshot(existing.copy(evSettingsJson = rawJson))
+        return parsed
+    }
+
+    suspend fun saveEvSettings(vin: String, updated: EvSettingsDto): EvSettingsDto {
+        val vehicle = requireVehicle(vin)
+        val existing = dao.getSnapshot(vin) ?: VehicleSnapshotEntity(vin = vin)
+        var mergedSentJson = ""
+        executeCommandWithAuthRetry(vehicle) { auth ->
+            // Prefer cached raw JSON; if absent, fetch current settings first so untouched fields stay preserved
+            val baseRaw = existing.evSettingsJson ?: runCatching {
+                kamereonClient.getEvSettingsRaw(auth, vehicle.kamereonAccountId, vin)
+            }.getOrNull()
+            val (sentJson, _) = kamereonClient.saveEvSettings(
+                auth = auth,
+                kamereonAccountId = vehicle.kamereonAccountId,
+                vin = vin,
+                baseRawJson = baseRaw,
+                updated = updated
+            )
+            mergedSentJson = sentJson
+        }
+        dao.upsertSnapshot(existing.copy(evSettingsJson = mergedSentJson))
+        onSnapshotUpdated(vin)
+        return kamereonClient.parseEvSettings(mergedSentJson)
     }
 
     suspend fun setSocTarget(vin: String, targetPercent: Int): String {

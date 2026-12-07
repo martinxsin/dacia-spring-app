@@ -164,3 +164,64 @@ enum class ChargeState(val code: Double, val labelCz: String) {
         }
     }
 }
+
+enum class EvProgramType(val wireValue: String, val labelCz: String) {
+    CHARGE("CHARGE", "Nabíjení"),
+    CHARGE_AND_PRECONDITIONING("CHARGE_AND_PRECONDITIONING", "Nabíjení + předehřev"),
+    PRECONDITIONING("PRECONDITIONING", "Jen předehřev");
+
+    companion object {
+        fun fromWire(value: String?): EvProgramType {
+            return entries.firstOrNull { it.wireValue.equals(value, ignoreCase = true) } ?: CHARGE
+        }
+    }
+}
+
+@Serializable
+data class EvProgramDto(
+    val programActivationStatus: Boolean = true,
+    val programType: String = EvProgramType.CHARGE.wireValue,
+    val programDepartureTime: String = "07:00",
+    val programActivationMonday: Boolean = true,
+    val programActivationTuesday: Boolean = true,
+    val programActivationWednesday: Boolean = true,
+    val programActivationThursday: Boolean = true,
+    val programActivationFriday: Boolean = true,
+    val programActivationSaturday: Boolean = false,
+    val programActivationSunday: Boolean = false
+) {
+    fun activeDaysSummaryCz(): String {
+        val flags = listOf(
+            programActivationMonday to "Po",
+            programActivationTuesday to "Út",
+            programActivationWednesday to "St",
+            programActivationThursday to "Čt",
+            programActivationFriday to "Pá",
+            programActivationSaturday to "So",
+            programActivationSunday to "Ne"
+        )
+        val active = flags.filter { it.first }.map { it.second }
+        return when {
+            active.size == 7 -> "Každý den"
+            active.isEmpty() -> "Žádný den"
+            active == listOf("Po", "Út", "St", "Čt", "Pá") -> "Po–Pá"
+            active == listOf("So", "Ne") -> "Víkend"
+            else -> active.joinToString(", ")
+        }
+    }
+}
+
+@Serializable
+data class EvSettingsDto(
+    val lastSettingsUpdateTimestamp: String? = null,
+    val delegatedActivated: Boolean? = null,
+    val chargeModeRq: String = "SCHEDULED",
+    val chargeTimeStart: String = "22:00",
+    val chargeDuration: Int = 480,
+    val preconditioningTemperature: Double? = null,
+    val preconditioningHeatedStrgWheel: Boolean? = null,
+    val preconditioningHeatedRightSeat: Boolean? = null,
+    val preconditioningHeatedLeftSeat: Boolean? = null,
+    val programs: List<EvProgramDto> = emptyList()
+)
+

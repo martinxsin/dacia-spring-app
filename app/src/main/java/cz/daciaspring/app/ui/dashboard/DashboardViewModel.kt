@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import cz.daciaspring.app.AppContainer
 import cz.daciaspring.app.data.api.SpringApiException
+import cz.daciaspring.app.data.api.dto.EvSettingsDto
 import cz.daciaspring.app.data.local.AppSettings
 import cz.daciaspring.app.data.local.VehicleWithSnapshot
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,6 +19,7 @@ import kotlinx.coroutines.launch
 data class DashboardUiState(
     val vehicles: List<VehicleWithSnapshot> = emptyList(),
     val selectedVehicle: VehicleWithSnapshot? = null,
+    val evSettings: EvSettingsDto? = null,
     val settings: AppSettings = AppSettings(),
     val isRefreshing: Boolean = false,
     val activeCommandLabel: String? = null,
@@ -46,9 +48,11 @@ class DashboardViewModel(
     ) { vehicles, settings, transient ->
         val selected = vehicles.firstOrNull { it.vehicle.vin == settings.selectedVehicleVin }
             ?: vehicles.firstOrNull()
+        val parsedEvSettings = container.vehicleRepository.parseEvSettingsOrNull(selected?.snapshot?.evSettingsJson)
         DashboardUiState(
             vehicles = vehicles,
             selectedVehicle = selected,
+            evSettings = parsedEvSettings,
             settings = settings,
             isRefreshing = transient.isRefreshing,
             activeCommandLabel = transient.activeCommandLabel,

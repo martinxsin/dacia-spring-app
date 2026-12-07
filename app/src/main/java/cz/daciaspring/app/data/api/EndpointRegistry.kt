@@ -22,6 +22,7 @@ data class VehicleCapabilities(
     val chargeStartMode: ChargeStartMode,
     val supportsChargeStop: Boolean,
     val supportsSocLevels: Boolean,
+    val supportsEvSettingsSchedule: Boolean,
     val supportsHornLights: Boolean,
     val hvacStopAction: HvacStopAction,
     val reportsPowerInWatts: Boolean = false
@@ -49,11 +50,12 @@ object EndpointRegistry {
 
     fun capabilitiesFor(modelCode: String?): VehicleCapabilities {
         return when (modelCode?.uppercase()) {
-            "XBG2VE" -> VehicleCapabilities(
-                modelCode = "XBG2VE",
+            "XBG2VE", "XBG2DE" -> VehicleCapabilities(
+                modelCode = modelCode.uppercase(),
                 chargeStartMode = ChargeStartMode.KCM_SETTINGS,
                 supportsChargeStop = false,
                 supportsSocLevels = true,
+                supportsEvSettingsSchedule = true,
                 supportsHornLights = true,
                 hvacStopAction = HvacStopAction.STOP
             )
@@ -62,6 +64,7 @@ object EndpointRegistry {
                 chargeStartMode = ChargeStartMode.KCM_PAUSE_RESUME,
                 supportsChargeStop = true,
                 supportsSocLevels = false,
+                supportsEvSettingsSchedule = false,
                 supportsHornLights = false,
                 hvacStopAction = HvacStopAction.STOP
             )
@@ -70,6 +73,7 @@ object EndpointRegistry {
                 chargeStartMode = ChargeStartMode.KCM_SETTINGS,
                 supportsChargeStop = false,
                 supportsSocLevels = true,
+                supportsEvSettingsSchedule = true,
                 supportsHornLights = true,
                 hvacStopAction = HvacStopAction.STOP
             )
@@ -78,6 +82,7 @@ object EndpointRegistry {
                 chargeStartMode = ChargeStartMode.KCM_START,
                 supportsChargeStop = false,
                 supportsSocLevels = true,
+                supportsEvSettingsSchedule = false,
                 supportsHornLights = true,
                 hvacStopAction = HvacStopAction.STOP
             )
@@ -86,6 +91,7 @@ object EndpointRegistry {
                 chargeStartMode = ChargeStartMode.KCA_DEFAULT,
                 supportsChargeStop = false,
                 supportsSocLevels = false,
+                supportsEvSettingsSchedule = false,
                 supportsHornLights = false,
                 hvacStopAction = HvacStopAction.CANCEL,
                 reportsPowerInWatts = true
@@ -95,6 +101,7 @@ object EndpointRegistry {
                 chargeStartMode = ChargeStartMode.KCA_DEFAULT,
                 supportsChargeStop = true,
                 supportsSocLevels = false,
+                supportsEvSettingsSchedule = false,
                 supportsHornLights = false,
                 hvacStopAction = HvacStopAction.CANCEL
             )
@@ -104,6 +111,7 @@ object EndpointRegistry {
                 chargeStartMode = ChargeStartMode.KCM_SETTINGS,
                 supportsChargeStop = false,
                 supportsSocLevels = true,
+                supportsEvSettingsSchedule = true,
                 supportsHornLights = true,
                 hvacStopAction = HvacStopAction.STOP
             )

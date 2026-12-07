@@ -20,6 +20,8 @@ import cz.daciaspring.app.ui.accounts.AccountsViewModel
 import cz.daciaspring.app.ui.dashboard.DashboardScreen
 import cz.daciaspring.app.ui.dashboard.DashboardViewModel
 import cz.daciaspring.app.ui.diagnostics.DiagnosticsScreen
+import cz.daciaspring.app.ui.schedules.ChargingSchedulesScreen
+import cz.daciaspring.app.ui.schedules.ChargingSchedulesViewModel
 import cz.daciaspring.app.ui.settings.SettingsScreen
 import cz.daciaspring.app.ui.theme.SpringControlTheme
 
@@ -59,8 +61,25 @@ class MainActivity : ComponentActivity() {
                             onOpenAccounts = { addNow ->
                                 navController.navigate("$ROUTE_ACCOUNTS?add=$addNow")
                             },
+                            onOpenSchedules = { vin ->
+                                navController.navigate("$ROUTE_SCHEDULES/$vin")
+                            },
                             onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
                             onOpenDiagnostics = { navController.navigate(ROUTE_DIAGNOSTICS) }
+                        )
+                    }
+                    composable(
+                        route = "$ROUTE_SCHEDULES/{vin}",
+                        arguments = listOf(navArgument("vin") { type = NavType.StringType })
+                    ) { backStackEntry ->
+                        val vin = backStackEntry.arguments?.getString("vin").orEmpty()
+                        val schedulesViewModel: ChargingSchedulesViewModel = viewModel(
+                            key = "schedules_$vin",
+                            factory = ChargingSchedulesViewModel.Factory(container, vin)
+                        )
+                        ChargingSchedulesScreen(
+                            viewModel = schedulesViewModel,
+                            onBack = { navController.popBackStack() }
                         )
                     }
                     composable(
@@ -109,6 +128,7 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_VIN = "extra_vin"
         private const val ROUTE_DASHBOARD = "dashboard"
         private const val ROUTE_ACCOUNTS = "accounts"
+        private const val ROUTE_SCHEDULES = "schedules"
         private const val ROUTE_SETTINGS = "settings"
         private const val ROUTE_DIAGNOSTICS = "diagnostics"
     }

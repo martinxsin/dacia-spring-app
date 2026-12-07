@@ -87,6 +87,7 @@ data class VehicleSnapshotEntity(
     val internalTemperatureC: Double? = null,
     val externalTemperatureC: Double? = null,
     val hvacTimestamp: String? = null,
+    val evSettingsJson: String? = null,
     val lastFetchedEpochMs: Long = 0L,
     val lastRefreshError: String? = null,
     val lastRefreshErrorIsNetwork: Boolean = false

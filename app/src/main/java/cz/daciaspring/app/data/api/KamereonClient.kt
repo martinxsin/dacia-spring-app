@@ -2,6 +2,7 @@ package cz.daciaspring.app.data.api
 
 import cz.daciaspring.app.data.api.dto.BatteryStatusAttributesDto
 import cz.daciaspring.app.data.api.dto.CockpitAttributesDto
+import cz.daciaspring.app.data.api.dto.EvSettingsDto
 import cz.daciaspring.app.data.api.dto.HvacStatusAttributesDto
 import cz.daciaspring.app.data.api.dto.KamereonDataWrapperDto
 import cz.daciaspring.app.data.api.dto.KamereonErrorDto
@@ -19,6 +20,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -346,6 +348,72 @@ class KamereonClient(
         )
     }
 
+    suspend fun getEvSettingsRaw(
+        auth: KamereonAuthContext,
+        kamereonAccountId: String,
+        vin: String
+    ): String {
+        val path = EndpointRegistry.buildPath(kamereonAccountId, vin, EndpointRegistry.EV_SETTINGS)
+        return executeWithRetry(auth, "GET", path, category = LogCategory.API)
+    }
+
+    fun parseEvSettings(rawJson: String): EvSettingsDto {
+        return try {
+            json.decodeFromString<EvSettingsDto>(rawJson)
+        } catch (e: Exception) {
+            throw ServerApiException(
+                httpCode = null,
+                errorCode = null,
+                userMessage = "Neočekávaný formát plánů nabíjení (ev/settings).",
+                technicalDetail = e.message,
+                cause = e
+            )
+        }
+    }
+
+    /**
+     * Merges updated charging mode, window, and programs[] into the vehicle's latest raw ev/settings JSON
+     * so all untouched vehicle-specific fields (e.g. delegatedActivated, heated seats/wheel) remain intact.
+     */
+    internal fun mergeEvSettingsPayload(baseRawJson: String?, updated: EvSettingsDto): String {
+        val baseMap = if (!baseRawJson.isNullOrBlank()) {
+            runCatching { json.parseToJsonElement(baseRawJson).jsonObject.toMutableMap() }
+                .getOrElse { mutableMapOf() }
+        } else {
+            mutableMapOf()
+        }
+
+        // Preserve any extra fields from the car, overwrite the edited schedule fields
+        baseMap.putIfAbsent("delegatedActivated", JsonPrimitive(updated.delegatedActivated ?: false))
+        baseMap["chargeModeRq"] = JsonPrimitive(updated.chargeModeRq)
+        baseMap["chargeTimeStart"] = JsonPrimitive(updated.chargeTimeStart)
+        baseMap["chargeDuration"] = JsonPrimitive(updated.chargeDuration)
+        updated.preconditioningTemperature?.let {
+            baseMap["preconditioningTemperature"] = JsonPrimitive(it)
+        }
+        baseMap["programs"] = json.encodeToJsonElement(updated.programs)
+        return json.encodeToString(JsonObject(baseMap))
+    }
+
+    suspend fun saveEvSettings(
+        auth: KamereonAuthContext,
+        kamereonAccountId: String,
+        vin: String,
+        baseRawJson: String?,
+        updated: EvSettingsDto
+    ): Pair<String, String> {
+        val path = EndpointRegistry.buildPath(kamereonAccountId, vin, EndpointRegistry.EV_SETTINGS)
+        val mergedJson = mergeEvSettingsPayload(baseRawJson, updated)
+        val response = executeOnce(
+            auth = auth,
+            method = "POST",
+            path = path,
+            jsonBody = mergedJson,
+            category = LogCategory.COMMAND
+        )
+        return mergedJson to response
+    }
+
     /**
      * Pure helper mirroring renault-api's kcm-settings charge start logic:
      * keeps every field of GET /ev/settings intact and sets programActivationStatus=false on all programs.
@@ -525,6 +593,8 @@ class KamereonClient(
             val descriptions = errors.mapNotNull { el ->
                 val obj = el.jsonObject
                 listOfNotNull(
+                    obj["errorCode"]?.jsonPrimitive?.content,
+                    obj["errorMessage"]?.jsonPrimitive?.content,
                     obj["title"]?.jsonPrimitive?.content,
                     obj["detail"]?.jsonPrimitive?.content
                 ).joinToString(" – ").takeIf { it.isNotBlank() }
@@ -541,6 +611,9 @@ class KamereonClient(
         detail: String?
     ): ServerApiException {
         val message = when {
+            errorCode == "409100" || detail?.contains("409100") == true ||
+                detail?.contains("already in progress", ignoreCase = true) == true ->
+                "Vůz právě zpracovává předchozí změnu nastavení nabíjení (409100). Zkuste to za chvíli znovu."
             errorCode == "err.func.wired.overloaded" || httpCode == 429 ->
                 "Server Dacia/Renault je dočasně přetížen (limit požadavků). Zkuste to za chvíli."
             errorCode == "err.func.privacy.on" ->

@@ -1,5 +1,8 @@
 package cz.daciaspring.app.data.api
 
+import cz.daciaspring.app.data.api.dto.EvProgramDto
+import cz.daciaspring.app.data.api.dto.EvProgramType
+import cz.daciaspring.app.data.api.dto.EvSettingsDto
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.boolean
@@ -161,5 +164,92 @@ class KamereonClientTest {
             expired = true
         }
         assertTrue(expired)
+    }
+
+    @Test
+    fun `saveEvSettings supports multiple charging schedules and preserves untouched vehicle fields`() = runTest {
+        val originalJson = """
+            {
+              "lastSettingsUpdateTimestamp": "2025-12-30T17:03:18Z",
+              "delegatedActivated": false,
+              "chargeModeRq": "SCHEDULED",
+              "chargeTimeStart": "01:55",
+              "chargeDuration": 300,
+              "preconditioningTemperature": 20.0,
+              "preconditioningHeatedStrgWheel": true,
+              "preconditioningHeatedRightSeat": false,
+              "preconditioningHeatedLeftSeat": false,
+              "programs": []
+            }
+        """.trimIndent()
+
+        val updated = EvSettingsDto(
+            chargeModeRq = "SCHEDULED",
+            chargeTimeStart = "22:00",
+            chargeDuration = 480,
+            preconditioningTemperature = 21.0,
+            programs = listOf(
+                EvProgramDto(
+                    programActivationStatus = true,
+                    programType = EvProgramType.CHARGE.wireValue,
+                    programDepartureTime = "06:30",
+                    programActivationMonday = true,
+                    programActivationTuesday = true,
+                    programActivationWednesday = true,
+                    programActivationThursday = true,
+                    programActivationFriday = true,
+                    programActivationSaturday = false,
+                    programActivationSunday = false
+                ),
+                EvProgramDto(
+                    programActivationStatus = true,
+                    programType = EvProgramType.CHARGE_AND_PRECONDITIONING.wireValue,
+                    programDepartureTime = "09:00",
+                    programActivationMonday = false,
+                    programActivationTuesday = false,
+                    programActivationWednesday = false,
+                    programActivationThursday = false,
+                    programActivationFriday = false,
+                    programActivationSaturday = true,
+                    programActivationSunday = true
+                )
+            )
+        )
+
+        server.enqueue(MockResponse().setBody("""{"commandId":"cmd-ev-1","status":"CREATED"}"""))
+        val (sentJson, _) = client.saveEvSettings(auth, "acc-1", "UU1SPRING123", originalJson, updated)
+
+        val req = server.takeRequest()
+        assertEquals("POST", req.method)
+        assertTrue(req.path!!.contains("/kcm/v1/vehicles/UU1SPRING123/ev/settings"))
+
+        val posted = Json.parseToJsonElement(sentJson).jsonObject
+        assertEquals("22:00", posted["chargeTimeStart"]!!.jsonPrimitive.content)
+        assertEquals(480, posted["chargeDuration"]!!.jsonPrimitive.content.toInt())
+        // Untouched field preserved from original car JSON
+        assertTrue(posted["preconditioningHeatedStrgWheel"]!!.jsonPrimitive.boolean)
+
+        val parsedBack = client.parseEvSettings(sentJson)
+        assertEquals(2, parsedBack.programs.size)
+        assertEquals("06:30", parsedBack.programs[0].programDepartureTime)
+        assertEquals("Po–Pá", parsedBack.programs[0].activeDaysSummaryCz())
+        assertEquals("09:00", parsedBack.programs[1].programDepartureTime)
+        assertEquals("Víkend", parsedBack.programs[1].activeDaysSummaryCz())
+    }
+
+    @Test
+    fun `nested 409100 Ev Settings already in progress maps to clear Czech message`() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(409).setBody(
+                """{"errors":[{"errorCode":"err.func.vcps.ev.post-settings.error","errorMessage":"{\"errors\":[{\"errorCode\":\"409100\",\"errorMessage\":\"Ev Settings already in progress\"}]}"}]}"""
+            )
+        )
+        var message = ""
+        try {
+            client.saveEvSettings(auth, "acc-1", "UU1SPRING123", null, EvSettingsDto())
+        } catch (e: ServerApiException) {
+            message = e.userMessage
+        }
+        assertTrue(message.contains("409100"))
     }
 }

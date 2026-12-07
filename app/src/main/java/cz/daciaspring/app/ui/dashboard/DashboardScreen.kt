@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Power
 import androidx.compose.material.icons.filled.PowerOff
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Stop
@@ -86,6 +87,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import cz.daciaspring.app.data.api.ApiConstants
 import cz.daciaspring.app.data.api.EndpointRegistry
 import cz.daciaspring.app.data.api.dto.ChargeState
+import cz.daciaspring.app.data.api.dto.EvProgramType
+import cz.daciaspring.app.data.api.dto.EvSettingsDto
 import cz.daciaspring.app.data.api.dto.PlugState
 import cz.daciaspring.app.data.local.VehicleSnapshotEntity
 import cz.daciaspring.app.data.local.VehicleWithSnapshot
@@ -100,6 +103,7 @@ import kotlin.math.roundToInt
 fun DashboardScreen(
     viewModel: DashboardViewModel,
     onOpenAccounts: (addImmediately: Boolean) -> Unit,
+    onOpenSchedules: (vin: String) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenDiagnostics: () -> Unit
 ) {
@@ -239,6 +243,15 @@ fun DashboardScreen(
                         currentTarget = selected.snapshot?.socTarget,
                         enabled = !commandBusy,
                         onApplyTarget = { viewModel.setSocTarget(it) },
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                }
+
+                // Charging Schedules summary card (ev/settings)
+                if (caps.supportsEvSettingsSchedule) {
+                    ChargingSchedulesSummaryCard(
+                        evSettings = state.evSettings,
+                        onOpenSchedules = { onOpenSchedules(selected.vehicle.vin) },
                         modifier = Modifier.padding(horizontal = 16.dp)
                     )
                 }
@@ -1061,3 +1074,92 @@ private fun CockpitAndLocationSection(
         }
     }
 }
+
+@Composable
+private fun ChargingSchedulesSummaryCard(
+    evSettings: EvSettingsDto?,
+    onOpenSchedules: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val activePrograms = evSettings?.programs?.filter { it.programActivationStatus }.orEmpty()
+    val isScheduled = evSettings?.chargeModeRq.equals("SCHEDULED", ignoreCase = true)
+
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Default.Schedule, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Plány nabíjení",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = when {
+                        evSettings == null -> "—"
+                        isScheduled -> "Plánované"
+                        else -> "Okamžité"
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            if (evSettings == null) {
+                Text(
+                    text = "Klepněte pro načtení a nastavení více časů nabíjení ve voze.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                val windowText = buildString {
+                    append("Okno: od ${evSettings.chargeTimeStart}")
+                    if (evSettings.chargeDuration in 1..1440) {
+                        Formatters.formatRemainingMinutes(evSettings.chargeDuration)?.let { append(" ($it)") }
+                    }
+                }
+                Text(
+                    text = "$windowText · Aktivních časů: ${activePrograms.size}/${evSettings.programs.size}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                if (activePrograms.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        activePrograms.take(4).forEach { prog ->
+                            Text(
+                                text = "• ${prog.programDepartureTime} – ${EvProgramType.fromWire(prog.programType).labelCz} (${prog.activeDaysSummaryCz()})",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                        if (activePrograms.size > 4) {
+                            Text(
+                                text = "… a další (${activePrograms.size - 4})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            FilledTonalButton(
+                onClick = onOpenSchedules,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Nastavit časy nabíjení")
+            }
+        }
+    }
+}
+
