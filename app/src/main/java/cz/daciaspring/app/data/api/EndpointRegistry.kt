@@ -24,6 +24,7 @@ data class VehicleCapabilities(
     val supportsSocLevels: Boolean,
     val supportsEvSettingsSchedule: Boolean,
     val supportsHornLights: Boolean,
+    val supportsHvacTargetTemperature: Boolean,
     val hvacStopAction: HvacStopAction,
     val reportsPowerInWatts: Boolean = false
 )
@@ -57,6 +58,7 @@ object EndpointRegistry {
                 supportsSocLevels = true,
                 supportsEvSettingsSchedule = true,
                 supportsHornLights = true,
+                supportsHvacTargetTemperature = false,
                 hvacStopAction = HvacStopAction.STOP
             )
             "XBG1VE" -> VehicleCapabilities(
@@ -66,6 +68,7 @@ object EndpointRegistry {
                 supportsSocLevels = false,
                 supportsEvSettingsSchedule = false,
                 supportsHornLights = false,
+                supportsHvacTargetTemperature = false,
                 hvacStopAction = HvacStopAction.STOP
             )
             "R5E1VE", "A5E1AE", "A4E1VE", "XCB1SE", "XDD1VE" -> VehicleCapabilities(
@@ -75,6 +78,7 @@ object EndpointRegistry {
                 supportsSocLevels = true,
                 supportsEvSettingsSchedule = true,
                 supportsHornLights = true,
+                supportsHvacTargetTemperature = true,
                 hvacStopAction = HvacStopAction.STOP
             )
             "XCB1VE" -> VehicleCapabilities(
@@ -84,6 +88,7 @@ object EndpointRegistry {
                 supportsSocLevels = true,
                 supportsEvSettingsSchedule = false,
                 supportsHornLights = true,
+                supportsHvacTargetTemperature = true,
                 hvacStopAction = HvacStopAction.STOP
             )
             "X101VE" -> VehicleCapabilities(
@@ -93,6 +98,7 @@ object EndpointRegistry {
                 supportsSocLevels = false,
                 supportsEvSettingsSchedule = false,
                 supportsHornLights = false,
+                supportsHvacTargetTemperature = true,
                 hvacStopAction = HvacStopAction.CANCEL,
                 reportsPowerInWatts = true
             )
@@ -103,16 +109,18 @@ object EndpointRegistry {
                 supportsSocLevels = false,
                 supportsEvSettingsSchedule = false,
                 supportsHornLights = false,
+                supportsHvacTargetTemperature = true,
                 hvacStopAction = HvacStopAction.CANCEL
             )
             else -> VehicleCapabilities(
-                // Default tuned for newer Spring/EV models while gracefully handling unknown codes
+                // Default tuned for Dacia Spring models while gracefully handling unknown codes
                 modelCode = modelCode,
                 chargeStartMode = ChargeStartMode.KCM_SETTINGS,
                 supportsChargeStop = false,
                 supportsSocLevels = true,
                 supportsEvSettingsSchedule = true,
                 supportsHornLights = true,
+                supportsHvacTargetTemperature = false,
                 hvacStopAction = HvacStopAction.STOP
             )
         }

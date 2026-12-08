@@ -1,8 +1,10 @@
 package cz.daciaspring.app.data.api
 
+import cz.daciaspring.app.data.api.dto.ChargeState
 import cz.daciaspring.app.data.api.dto.EvProgramDto
 import cz.daciaspring.app.data.api.dto.EvProgramType
 import cz.daciaspring.app.data.api.dto.EvSettingsDto
+import cz.daciaspring.app.data.api.dto.PlugState
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.boolean
@@ -238,18 +240,36 @@ class KamereonClientTest {
     }
 
     @Test
-    fun `nested 409100 Ev Settings already in progress maps to clear Czech message`() = runTest {
+    fun `nested 409100 Ev Settings already in progress throws CommandInProgressException`() = runTest {
         server.enqueue(
             MockResponse().setResponseCode(409).setBody(
                 """{"errors":[{"errorCode":"err.func.vcps.ev.post-settings.error","errorMessage":"{\"errors\":[{\"errorCode\":\"409100\",\"errorMessage\":\"Ev Settings already in progress\"}]}"}]}"""
             )
         )
-        var message = ""
+        var busyCaught = false
         try {
             client.saveEvSettings(auth, "acc-1", "UU1SPRING123", null, EvSettingsDto())
-        } catch (e: ServerApiException) {
-            message = e.userMessage
+        } catch (e: CommandInProgressException) {
+            busyCaught = true
+            assertTrue(e.userMessage.contains("předchozí požadavek"))
         }
-        assertTrue(message.contains("409100"))
+        assertTrue(busyCaught)
+    }
+
+    @Test
+    fun `Dacia Spring chargingStatus 0_4 displays idle instead of flap opened`() {
+        val state = ChargeState.fromCode(0.4)
+        assertEquals(ChargeState.ENERGY_FLAP_OPENED, state)
+        assertEquals("Nenabíjí se", state!!.displayLabelCz("XBG2VE", PlugState.UNPLUGGED))
+        assertEquals("Připojeno – nenabíjí se", state.displayLabelCz("XBG2VE", PlugState.PLUGGED))
+        assertEquals("Otevřená krytka nabíjení", state.displayLabelCz("X102VE", PlugState.PLUGGED))
+    }
+
+    @Test
+    fun `Dacia Spring models disable HVAC target temperature selector while Renault EVs keep it`() {
+        assertFalse(EndpointRegistry.capabilitiesFor("XBG2VE").supportsHvacTargetTemperature)
+        assertFalse(EndpointRegistry.capabilitiesFor("XBG1VE").supportsHvacTargetTemperature)
+        assertFalse(EndpointRegistry.capabilitiesFor("XBG2DE").supportsHvacTargetTemperature)
+        assertTrue(EndpointRegistry.capabilitiesFor("R5E1VE").supportsHvacTargetTemperature)
     }
 }

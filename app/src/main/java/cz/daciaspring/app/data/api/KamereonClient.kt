@@ -610,10 +610,24 @@ class KamereonClient(
         errorCode: String?,
         detail: String?
     ): ServerApiException {
+        val isCommandBusy = httpCode == 409 ||
+            errorCode == "409100" ||
+            errorCode == "409001" ||
+            detail?.contains("409100") == true ||
+            detail?.contains("409001") == true ||
+            detail?.contains("already in progress", ignoreCase = true) == true ||
+            detail?.contains("in progress", ignoreCase = true) == true
+
+        if (isCommandBusy) {
+            return CommandInProgressException(
+                httpCode = httpCode,
+                errorCode = errorCode ?: "409",
+                userMessage = "Vůz ještě zpracovává předchozí požadavek (${errorCode ?: "409"}). Počkejte prosím chvíli, než se dokončí.",
+                technicalDetail = detail
+            )
+        }
+
         val message = when {
-            errorCode == "409100" || detail?.contains("409100") == true ||
-                detail?.contains("already in progress", ignoreCase = true) == true ->
-                "Vůz právě zpracovává předchozí změnu nastavení nabíjení (409100). Zkuste to za chvíli znovu."
             errorCode == "err.func.wired.overloaded" || httpCode == 429 ->
                 "Server Dacia/Renault je dočasně přetížen (limit požadavků). Zkuste to za chvíli."
             errorCode == "err.func.privacy.on" ->

@@ -157,6 +157,22 @@ enum class ChargeState(val code: Double, val labelCz: String) {
 
     val isCharging: Boolean get() = this == CHARGE_IN_PROGRESS || this == V2G_NORMAL
 
+    /**
+     * Dacia Spring (XBG1VE/XBG2VE/XBG2DE) has no charge-flap sensor and frequently reports
+     * chargingStatus = 0.4 while unplugged and idle with the flap closed.
+     */
+    fun displayLabelCz(modelCode: String?, plugState: PlugState?): String {
+        val isSpring = modelCode?.uppercase()?.startsWith("XBG") == true
+        if (this == ENERGY_FLAP_OPENED && (isSpring || plugState == PlugState.UNPLUGGED)) {
+            return if (plugState == PlugState.PLUGGED) {
+                "Připojeno – nenabíjí se"
+            } else {
+                "Nenabíjí se"
+            }
+        }
+        return labelCz
+    }
+
     companion object {
         fun fromCode(code: Double?): ChargeState? {
             if (code == null) return null

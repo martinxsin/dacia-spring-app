@@ -179,6 +179,7 @@ class SpringWidget : GlanceAppWidget() {
             Spacer(GlanceModifier.height(6.dp))
 
             // Charging status & last updated line
+            val chargeLabel = chargeState?.displayLabelCz(item.vehicle.modelCode, plugState)
             val statusText = buildString {
                 if (isCharging) {
                     append("⚡ Nabíjí se")
@@ -189,9 +190,9 @@ class SpringWidget : GlanceAppWidget() {
                         append(" · $it")
                     }
                 } else if (plugState == PlugState.PLUGGED) {
-                    append("🔌 ${chargeState?.labelCz ?: "Kabel připojen"}")
+                    append("🔌 ${chargeLabel ?: "Kabel připojen"}")
                 } else {
-                    append(chargeState?.labelCz ?: "Kabel odpojen")
+                    append(chargeLabel ?: "Kabel odpojen")
                 }
             }
 

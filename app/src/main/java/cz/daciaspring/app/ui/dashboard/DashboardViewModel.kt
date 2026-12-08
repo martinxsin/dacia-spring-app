@@ -8,6 +8,9 @@ import cz.daciaspring.app.data.api.SpringApiException
 import cz.daciaspring.app.data.api.dto.EvSettingsDto
 import cz.daciaspring.app.data.local.AppSettings
 import cz.daciaspring.app.data.local.VehicleWithSnapshot
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -23,6 +26,7 @@ data class DashboardUiState(
     val settings: AppSettings = AppSettings(),
     val isRefreshing: Boolean = false,
     val activeCommandLabel: String? = null,
+    val cooldownSecondsRemaining: Int = 0,
     val snackbarMessage: String? = null,
     val targetHvacTempC: Double = 21.0
 )
@@ -33,10 +37,13 @@ class DashboardViewModel(
 
     private val _transient = MutableStateFlow(TransientState())
     private var initialAutoRefreshedVin: String? = null
+    private var activeCommandJob: Job? = null
+    private var cooldownJob: Job? = null
 
     private data class TransientState(
         val isRefreshing: Boolean = false,
         val activeCommandLabel: String? = null,
+        val cooldownSecondsRemaining: Int = 0,
         val snackbarMessage: String? = null,
         val overrideHvacTempC: Double? = null
     )
@@ -56,6 +63,7 @@ class DashboardViewModel(
             settings = settings,
             isRefreshing = transient.isRefreshing,
             activeCommandLabel = transient.activeCommandLabel,
+            cooldownSecondsRemaining = transient.cooldownSecondsRemaining,
             snackbarMessage = transient.snackbarMessage,
             targetHvacTempC = transient.overrideHvacTempC ?: settings.defaultHvacTempC
         )
@@ -122,58 +130,69 @@ class DashboardViewModel(
 
     fun setSocTarget(targetPercent: Int) {
         val vin = uiState.value.selectedVehicle?.vehicle?.vin ?: return
-        runCommand("Nastavuji limit nabíjení na $targetPercent %…") {
-            container.vehicleRepository.setSocTarget(vin, targetPercent)
+        runCommand("Nastavuji limit nabíjení na $targetPercent %…") { onProgress ->
+            container.vehicleRepository.setSocTarget(vin, targetPercent, onProgress)
         }
     }
 
     fun startCharging() {
         val vin = uiState.value.selectedVehicle?.vehicle?.vin ?: return
-        runCommand("Spouštím nabíjení…") {
-            container.vehicleRepository.startCharging(vin)
+        runCommand("Spouštím nabíjení…") { onProgress ->
+            container.vehicleRepository.startCharging(vin, onProgress)
         }
     }
 
     fun stopCharging() {
         val vin = uiState.value.selectedVehicle?.vehicle?.vin ?: return
-        runCommand("Zastavuji nabíjení…") {
-            container.vehicleRepository.stopCharging(vin)
+        runCommand("Zastavuji nabíjení…") { onProgress ->
+            container.vehicleRepository.stopCharging(vin, onProgress)
         }
     }
 
     fun startHvac() {
         val vin = uiState.value.selectedVehicle?.vehicle?.vin ?: return
         val temp = uiState.value.targetHvacTempC
-        runCommand("Spouštím předehřev (${String.format("%.1f", temp)} °C)…") {
-            container.vehicleRepository.startHvac(vin, temp)
+        runCommand("Spouštím předehřev…") { onProgress ->
+            container.vehicleRepository.startHvac(vin, temp, onProgress)
         }
     }
 
     fun stopHvac() {
         val vin = uiState.value.selectedVehicle?.vehicle?.vin ?: return
-        runCommand("Zastavuji klimatizaci…") {
-            container.vehicleRepository.stopHvac(vin)
+        runCommand("Zastavuji klimatizaci…") { onProgress ->
+            container.vehicleRepository.stopHvac(vin, onProgress)
         }
     }
 
     fun triggerLights() {
         val vin = uiState.value.selectedVehicle?.vehicle?.vin ?: return
-        runCommand("Odesílám bliknutí světly…") {
-            container.vehicleRepository.triggerLights(vin)
+        runCommand("Odesílám bliknutí světly…") { onProgress ->
+            container.vehicleRepository.triggerLights(vin, onProgress)
         }
     }
 
     fun triggerHorn() {
         val vin = uiState.value.selectedVehicle?.vehicle?.vin ?: return
-        runCommand("Odesílám zatroubení…") {
-            container.vehicleRepository.triggerHorn(vin)
+        runCommand("Odesílám zatroubení…") { onProgress ->
+            container.vehicleRepository.triggerHorn(vin, onProgress)
         }
     }
 
     fun refreshLocation() {
         val vin = uiState.value.selectedVehicle?.vehicle?.vin ?: return
-        runCommand("Aktualizuji GPS polohu…") {
-            container.vehicleRepository.refreshLocation(vin)
+        runCommand("Aktualizuji GPS polohu…") { onProgress ->
+            container.vehicleRepository.refreshLocation(vin, onProgress)
+        }
+    }
+
+    fun cancelActiveCommand() {
+        activeCommandJob?.cancel()
+        activeCommandJob = null
+        _transient.update {
+            it.copy(
+                activeCommandLabel = null,
+                snackbarMessage = "Čekání na příkaz bylo zrušeno."
+            )
         }
     }
 
@@ -181,13 +200,32 @@ class DashboardViewModel(
         _transient.update { it.copy(snackbarMessage = null) }
     }
 
-    private fun runCommand(progressLabel: String, action: suspend () -> String) {
-        if (_transient.value.activeCommandLabel != null) return
-        viewModelScope.launch {
-            _transient.update { it.copy(activeCommandLabel = progressLabel) }
+    private fun startPostCommandCooldown(seconds: Int = 20) {
+        cooldownJob?.cancel()
+        cooldownJob = viewModelScope.launch {
+            for (sec in seconds downTo 1) {
+                _transient.update { it.copy(cooldownSecondsRemaining = sec) }
+                delay(1000L)
+            }
+            _transient.update { it.copy(cooldownSecondsRemaining = 0) }
+        }
+    }
+
+    private fun runCommand(
+        initialLabel: String,
+        action: suspend (onProgress: (String) -> Unit) -> String
+    ) {
+        if (activeCommandJob?.isActive == true) return
+        activeCommandJob = viewModelScope.launch {
+            _transient.update { it.copy(activeCommandLabel = initialLabel) }
             try {
-                val msg = action()
+                val msg = action { progressText ->
+                    _transient.update { it.copy(activeCommandLabel = progressText) }
+                }
                 _transient.update { it.copy(activeCommandLabel = null, snackbarMessage = msg) }
+                startPostCommandCooldown(20)
+            } catch (_: CancellationException) {
+                _transient.update { it.copy(activeCommandLabel = null) }
             } catch (e: SpringApiException) {
                 _transient.update { it.copy(activeCommandLabel = null, snackbarMessage = e.userMessage) }
             } catch (e: Exception) {
@@ -197,6 +235,8 @@ class DashboardViewModel(
                         snackbarMessage = "Chyba při odeslání příkazu: ${e.localizedMessage ?: e.javaClass.simpleName}"
                     )
                 }
+            } finally {
+                activeCommandJob = null
             }
         }
     }

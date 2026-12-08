@@ -33,13 +33,24 @@ class InvalidVerificationCodeException(
     technicalDetail: String? = null
 ) : SpringApiException(userMessage, technicalDetail)
 
-class ServerApiException(
+open class ServerApiException(
     val httpCode: Int?,
     val errorCode: String?,
     userMessage: String,
     technicalDetail: String? = null,
     cause: Throwable? = null
 ) : SpringApiException(userMessage, technicalDetail, cause)
+
+/**
+ * Thrown when the Dacia/Renault backend reports that a previous vehicle command is still being
+ * processed (e.g. errorCode 409100 "Ev Settings already in progress" or 409001).
+ */
+class CommandInProgressException(
+    httpCode: Int?,
+    errorCode: String?,
+    userMessage: String = "Vůz ještě zpracovává předchozí požadavek. Je potřeba chvíli počkat.",
+    technicalDetail: String? = null
+) : ServerApiException(httpCode, errorCode, userMessage, technicalDetail)
 
 class UnsupportedEndpointException(
     val endpointName: String,

@@ -206,7 +206,7 @@ fun DashboardScreen(
                     onAddAccount = { onOpenAccounts(true) }
                 )
 
-                // Active command banner
+                // Active command / auto-retry banner with Cancel button
                 state.activeCommandLabel?.let { label ->
                     Surface(
                         modifier = Modifier
@@ -215,14 +215,37 @@ fun DashboardScreen(
                         color = MaterialTheme.colorScheme.primaryContainer,
                         shape = MaterialTheme.shapes.medium
                     ) {
+                        Row(
+                            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = label,
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            TextButton(onClick = { viewModel.cancelActiveCommand() }) {
+                                Text("Zrušit")
+                            }
+                        }
+                    }
+                } ?: if (state.cooldownSecondsRemaining > 0) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = MaterialTheme.shapes.medium
+                    ) {
                         Text(
-                            text = label,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                            text = "Vůz zpracovává předchozí požadavek (~${state.cooldownSecondsRemaining} s). Další příkaz případně automaticky počká ve frontě.",
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                }
+                } else Unit
 
                 // Auth expired or refresh error banner
                 StatusAndErrorSection(
@@ -233,6 +256,7 @@ fun DashboardScreen(
 
                 // Hero Battery & Charging card
                 BatteryHeroCard(
+                    modelCode = selected.vehicle.modelCode,
                     snapshot = selected.snapshot,
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
@@ -260,6 +284,7 @@ fun DashboardScreen(
                 ControlsCard(
                     snapshot = selected.snapshot,
                     supportsChargeStop = caps.supportsChargeStop,
+                    supportsHvacTargetTemperature = caps.supportsHvacTargetTemperature,
                     targetHvacTempC = state.targetHvacTempC,
                     enabled = !commandBusy,
                     onStartCharging = { viewModel.startCharging() },
@@ -504,6 +529,7 @@ private fun StatusAndErrorSection(
 
 @Composable
 private fun BatteryHeroCard(
+    modelCode: String?,
     snapshot: VehicleSnapshotEntity?,
     modifier: Modifier = Modifier
 ) {
@@ -617,7 +643,7 @@ private fun BatteryHeroCard(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = chargeState?.labelCz ?: "Stav nabíjení neznámý",
+                            text = chargeState?.displayLabelCz(modelCode, plugState) ?: "Stav nabíjení neznámý",
                             style = MaterialTheme.typography.bodyMedium,
                             color = if (isCharging) ChargingGreen else MaterialTheme.colorScheme.onSurface
                         )
@@ -779,6 +805,7 @@ private fun SocLimitCard(
 private fun ControlsCard(
     snapshot: VehicleSnapshotEntity?,
     supportsChargeStop: Boolean,
+    supportsHvacTargetTemperature: Boolean,
     targetHvacTempC: Double,
     enabled: Boolean,
     onStartCharging: () -> Unit,
@@ -833,7 +860,7 @@ private fun ControlsCard(
 
             HorizontalDivider()
 
-            // HVAC status header + temperature stepper
+            // HVAC status header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -874,35 +901,43 @@ private fun ControlsCard(
                 }
             }
 
-            // Target temp selector row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        Icons.Default.Thermostat,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text("Cílová teplota", style = MaterialTheme.typography.bodyMedium)
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { onAdjustTemp(-0.5) }, enabled = enabled) {
-                        Icon(Icons.Default.Remove, contentDescription = "Snížit teplotu")
+            // Target temp selector row (only for models supporting automatic target temperature)
+            if (supportsHvacTargetTemperature) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Default.Thermostat,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Cílová teplota", style = MaterialTheme.typography.bodyMedium)
                     }
-                    Text(
-                        text = String.format(czLocale, "%.1f °C", targetHvacTempC),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    IconButton(onClick = { onAdjustTemp(0.5) }, enabled = enabled) {
-                        Icon(Icons.Default.Add, contentDescription = "Zvýšit teplotu")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { onAdjustTemp(-0.5) }, enabled = enabled) {
+                            Icon(Icons.Default.Remove, contentDescription = "Snížit teplotu")
+                        }
+                        Text(
+                            text = String.format(czLocale, "%.1f °C", targetHvacTempC),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        IconButton(onClick = { onAdjustTemp(0.5) }, enabled = enabled) {
+                            Icon(Icons.Default.Add, contentDescription = "Zvýšit teplotu")
+                        }
                     }
                 }
+            } else {
+                Text(
+                    text = "Dacia Spring nepodporuje nastavení cílové teploty – předehřev topí/chladí podle manuálního nastavení vozu.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
             Row(

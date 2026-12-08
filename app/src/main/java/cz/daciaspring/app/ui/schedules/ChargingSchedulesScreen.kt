@@ -184,6 +184,31 @@ fun ChargingSchedulesScreen(
                 }
             }
 
+            state.saveStatusLabel?.let { statusText ->
+                item(key = "save_status") {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = statusText,
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            TextButton(onClick = { viewModel.cancelSave() }) {
+                                Text("Zrušit")
+                            }
+                        }
+                    }
+                }
+            }
+
             state.errorMessage?.let { err ->
                 item(key = "error") {
                     Card(
@@ -306,7 +331,7 @@ fun ChargingSchedulesScreen(
                             }
                         }
 
-                        if (hasPreconditioningProgram) {
+                        if (hasPreconditioningProgram && state.supportsHvacTargetTemperature) {
                             HorizontalDivider()
                             val temp = settings.preconditioningTemperature ?: 21.0
                             Row(

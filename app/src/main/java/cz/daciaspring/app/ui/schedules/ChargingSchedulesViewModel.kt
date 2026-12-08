@@ -4,9 +4,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import cz.daciaspring.app.AppContainer
+import cz.daciaspring.app.data.api.EndpointRegistry
 import cz.daciaspring.app.data.api.SpringApiException
 import cz.daciaspring.app.data.api.dto.EvProgramDto
 import cz.daciaspring.app.data.api.dto.EvSettingsDto
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -16,9 +19,11 @@ import kotlinx.coroutines.launch
 data class ChargingSchedulesUiState(
     val vin: String = "",
     val vehicleName: String = "",
+    val supportsHvacTargetTemperature: Boolean = false,
     val settings: EvSettingsDto = EvSettingsDto(),
     val isLoading: Boolean = false,
     val isSaving: Boolean = false,
+    val saveStatusLabel: String? = null,
     val hasUnsavedChanges: Boolean = false,
     val errorMessage: String? = null,
     val snackbarMessage: String? = null
@@ -31,6 +36,7 @@ class ChargingSchedulesViewModel(
 
     private val _uiState = MutableStateFlow(ChargingSchedulesUiState(vin = vin))
     val uiState: StateFlow<ChargingSchedulesUiState> = _uiState.asStateFlow()
+    private var saveJob: Job? = null
 
     init {
         loadInitial()
@@ -39,10 +45,12 @@ class ChargingSchedulesViewModel(
     private fun loadInitial() {
         viewModelScope.launch {
             val vehicle = container.vehicleRepository.getVehicle(vin)
+            val caps = EndpointRegistry.capabilitiesFor(vehicle?.vehicle?.modelCode)
             val cachedSettings = container.vehicleRepository.parseEvSettingsOrNull(vehicle?.snapshot?.evSettingsJson)
             _uiState.update {
                 it.copy(
                     vehicleName = vehicle?.vehicle?.effectiveName ?: "Dacia Spring",
+                    supportsHvacTargetTemperature = caps.supportsHvacTargetTemperature,
                     settings = cachedSettings ?: it.settings
                 )
             }
@@ -139,32 +147,64 @@ class ChargingSchedulesViewModel(
 
     fun saveToVehicle() {
         val current = _uiState.value
-        if (current.isSaving) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isSaving = true, errorMessage = null) }
+        if (saveJob?.isActive == true) return
+        saveJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isSaving = true,
+                    saveStatusLabel = "Ukládám časy nabíjení do vozu…",
+                    errorMessage = null
+                )
+            }
             try {
-                val saved = container.vehicleRepository.saveEvSettings(vin, current.settings)
+                val saved = container.vehicleRepository.saveEvSettings(vin, current.settings) { progress ->
+                    _uiState.update { it.copy(saveStatusLabel = progress) }
+                }
                 _uiState.update {
                     it.copy(
                         settings = saved,
                         isSaving = false,
+                        saveStatusLabel = null,
                         hasUnsavedChanges = false,
                         snackbarMessage = "Plány nabíjení byly odeslány do vozu."
+                    )
+                }
+            } catch (_: CancellationException) {
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        saveStatusLabel = null,
+                        snackbarMessage = "Ukládání bylo zrušeno."
                     )
                 }
             } catch (e: SpringApiException) {
                 _uiState.update {
                     it.copy(
                         isSaving = false,
+                        saveStatusLabel = null,
                         errorMessage = e.userMessage,
                         snackbarMessage = e.userMessage
                     )
                 }
             } catch (e: Exception) {
                 val msg = e.localizedMessage ?: "Nepodařilo se uložit plány nabíjení."
-                _uiState.update { it.copy(isSaving = false, errorMessage = msg, snackbarMessage = msg) }
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        saveStatusLabel = null,
+                        errorMessage = msg,
+                        snackbarMessage = msg
+                    )
+                }
+            } finally {
+                saveJob = null
             }
         }
+    }
+
+    fun cancelSave() {
+        saveJob?.cancel()
+        saveJob = null
     }
 
     fun clearSnackbar() {

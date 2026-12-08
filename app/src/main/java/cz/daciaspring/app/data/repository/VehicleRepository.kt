@@ -2,6 +2,7 @@ package cz.daciaspring.app.data.repository
 
 import cz.daciaspring.app.data.api.ApiConstants
 import cz.daciaspring.app.data.api.AuthExpiredException
+import cz.daciaspring.app.data.api.CommandInProgressException
 import cz.daciaspring.app.data.api.DiagnosticLogStore
 import cz.daciaspring.app.data.api.EndpointRegistry
 import cz.daciaspring.app.data.api.KamereonAuthContext
@@ -18,6 +19,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.ConcurrentHashMap
 
 data class RefreshOutcome(
     val succeeded: Boolean,
@@ -33,6 +37,8 @@ class VehicleRepository(
     private val logStore: DiagnosticLogStore,
     private val onSnapshotUpdated: suspend (String) -> Unit = {}
 ) {
+    private val commandLocks = ConcurrentHashMap<String, Mutex>()
+
     fun observeVehicles(): Flow<List<VehicleWithSnapshot>> = dao.observeVehiclesWithSnapshots()
 
     suspend fun getVehicles(): List<VehicleWithSnapshot> = dao.getVehiclesWithSnapshots()
@@ -206,7 +212,7 @@ class VehicleRepository(
     suspend fun refreshEvSettings(vin: String): EvSettingsDto {
         val vehicle = requireVehicle(vin)
         var rawJson = ""
-        executeCommandWithAuthRetry(vehicle) { auth ->
+        executeWithAuthRetryOnce(vehicle) { auth ->
             rawJson = kamereonClient.getEvSettingsRaw(auth, vehicle.kamereonAccountId, vin)
         }
         val parsed = kamereonClient.parseEvSettings(rawJson)
@@ -215,12 +221,19 @@ class VehicleRepository(
         return parsed
     }
 
-    suspend fun saveEvSettings(vin: String, updated: EvSettingsDto): EvSettingsDto {
+    suspend fun saveEvSettings(
+        vin: String,
+        updated: EvSettingsDto,
+        onProgress: (String) -> Unit = {}
+    ): EvSettingsDto {
         val vehicle = requireVehicle(vin)
         val existing = dao.getSnapshot(vin) ?: VehicleSnapshotEntity(vin = vin)
         var mergedSentJson = ""
-        executeCommandWithAuthRetry(vehicle) { auth ->
-            // Prefer cached raw JSON; if absent, fetch current settings first so untouched fields stay preserved
+        executeVehicleCommand(
+            vehicle = vehicle,
+            actionLabel = "Ukládám časy nabíjení do vozu…",
+            onProgress = onProgress
+        ) { auth ->
             val baseRaw = existing.evSettingsJson ?: runCatching {
                 kamereonClient.getEvSettingsRaw(auth, vehicle.kamereonAccountId, vin)
             }.getOrNull()
@@ -238,7 +251,11 @@ class VehicleRepository(
         return kamereonClient.parseEvSettings(mergedSentJson)
     }
 
-    suspend fun setSocTarget(vin: String, targetPercent: Int): String {
+    suspend fun setSocTarget(
+        vin: String,
+        targetPercent: Int,
+        onProgress: (String) -> Unit = {}
+    ): String {
         val vehicle = requireVehicle(vin)
         val existing = dao.getSnapshot(vin) ?: VehicleSnapshotEntity(vin = vin)
         val socMin = (existing.socMin ?: ApiConstants.DEFAULT_SOC_MIN)
@@ -246,7 +263,11 @@ class VehicleRepository(
         val snappedTarget = ((targetPercent + 2) / ApiConstants.SOC_STEP * ApiConstants.SOC_STEP)
             .coerceIn(ApiConstants.MIN_SOC_TARGET, ApiConstants.MAX_SOC_TARGET)
 
-        executeCommandWithAuthRetry(vehicle) { auth ->
+        executeVehicleCommand(
+            vehicle = vehicle,
+            actionLabel = "Nastavuji limit nabíjení na $snappedTarget %…",
+            onProgress = onProgress
+        ) { auth ->
             kamereonClient.setSocLevels(auth, vehicle.kamereonAccountId, vin, socMin, snappedTarget)
         }
 
@@ -256,57 +277,118 @@ class VehicleRepository(
         return "Limit nabíjení nastaven na $snappedTarget %"
     }
 
-    suspend fun startCharging(vin: String): String {
+    suspend fun startCharging(
+        vin: String,
+        onProgress: (String) -> Unit = {}
+    ): String {
         val vehicle = requireVehicle(vin)
-        executeCommandWithAuthRetry(vehicle) { auth ->
+        executeVehicleCommand(
+            vehicle = vehicle,
+            actionLabel = "Spouštím nabíjení…",
+            onProgress = onProgress
+        ) { auth ->
             kamereonClient.startCharging(auth, vehicle.kamereonAccountId, vin, vehicle.modelCode)
         }
         return "Příkaz ke spuštění nabíjení byl odeslán do vozu."
     }
 
-    suspend fun stopCharging(vin: String): String {
+    suspend fun stopCharging(
+        vin: String,
+        onProgress: (String) -> Unit = {}
+    ): String {
         val vehicle = requireVehicle(vin)
-        executeCommandWithAuthRetry(vehicle) { auth ->
+        executeVehicleCommand(
+            vehicle = vehicle,
+            actionLabel = "Zastavuji nabíjení…",
+            onProgress = onProgress
+        ) { auth ->
             kamereonClient.stopCharging(auth, vehicle.kamereonAccountId, vin, vehicle.modelCode)
         }
         return "Příkaz k zastavení nabíjení byl odeslán do vozu."
     }
 
-    suspend fun startHvac(vin: String, targetTempC: Double): String {
+    suspend fun startHvac(
+        vin: String,
+        targetTempC: Double,
+        onProgress: (String) -> Unit = {}
+    ): String {
         val vehicle = requireVehicle(vin)
-        executeCommandWithAuthRetry(vehicle) { auth ->
-            kamereonClient.startHvac(auth, vehicle.kamereonAccountId, vin, targetTempC)
+        val caps = EndpointRegistry.capabilitiesFor(vehicle.modelCode)
+        val effectiveTemp = if (caps.supportsHvacTargetTemperature) targetTempC else 21.0
+        val label = if (caps.supportsHvacTargetTemperature) {
+            "Spouštím předehřev (${String.format("%.1f", effectiveTemp)} °C)…"
+        } else {
+            "Spouštím předehřev kabiny…"
         }
-        return "Předehřev / klimatizace spuštěna (${String.format("%.1f", targetTempC)} °C)."
+        executeVehicleCommand(
+            vehicle = vehicle,
+            actionLabel = label,
+            onProgress = onProgress
+        ) { auth ->
+            kamereonClient.startHvac(auth, vehicle.kamereonAccountId, vin, effectiveTemp)
+        }
+        return if (caps.supportsHvacTargetTemperature) {
+            "Předehřev / klimatizace spuštěna (${String.format("%.1f", effectiveTemp)} °C)."
+        } else {
+            "Příkaz ke spuštění předehřevu kabiny byl odeslán do vozu."
+        }
     }
 
-    suspend fun stopHvac(vin: String): String {
+    suspend fun stopHvac(
+        vin: String,
+        onProgress: (String) -> Unit = {}
+    ): String {
         val vehicle = requireVehicle(vin)
-        executeCommandWithAuthRetry(vehicle) { auth ->
+        executeVehicleCommand(
+            vehicle = vehicle,
+            actionLabel = "Zastavuji klimatizaci…",
+            onProgress = onProgress
+        ) { auth ->
             kamereonClient.stopHvac(auth, vehicle.kamereonAccountId, vin, vehicle.modelCode)
         }
         return "Příkaz k zastavení klimatizace byl odeslán."
     }
 
-    suspend fun triggerLights(vin: String): String {
+    suspend fun triggerLights(
+        vin: String,
+        onProgress: (String) -> Unit = {}
+    ): String {
         val vehicle = requireVehicle(vin)
-        executeCommandWithAuthRetry(vehicle) { auth ->
+        executeVehicleCommand(
+            vehicle = vehicle,
+            actionLabel = "Odesílám bliknutí světly…",
+            onProgress = onProgress
+        ) { auth ->
             kamereonClient.triggerHornOrLights(auth, vehicle.kamereonAccountId, vin, "lights")
         }
         return "Příkaz k bliknutí světly byl odeslán."
     }
 
-    suspend fun triggerHorn(vin: String): String {
+    suspend fun triggerHorn(
+        vin: String,
+        onProgress: (String) -> Unit = {}
+    ): String {
         val vehicle = requireVehicle(vin)
-        executeCommandWithAuthRetry(vehicle) { auth ->
+        executeVehicleCommand(
+            vehicle = vehicle,
+            actionLabel = "Odesílám zatroubení…",
+            onProgress = onProgress
+        ) { auth ->
             kamereonClient.triggerHornOrLights(auth, vehicle.kamereonAccountId, vin, "horn")
         }
         return "Příkaz k zatroubení byl odeslán."
     }
 
-    suspend fun refreshLocation(vin: String): String {
+    suspend fun refreshLocation(
+        vin: String,
+        onProgress: (String) -> Unit = {}
+    ): String {
         val vehicle = requireVehicle(vin)
-        executeCommandWithAuthRetry(vehicle) { auth ->
+        executeVehicleCommand(
+            vehicle = vehicle,
+            actionLabel = "Aktualizuji GPS polohu…",
+            onProgress = onProgress
+        ) { auth ->
             kamereonClient.refreshLocation(auth, vehicle.kamereonAccountId, vin)
         }
         delay(2000)
@@ -314,7 +396,55 @@ class VehicleRepository(
         return "Požadavek na aktualizaci GPS polohy byl odeslán."
     }
 
-    private suspend fun executeCommandWithAuthRetry(
+    /**
+     * Runs vehicle write commands sequentially per VIN and automatically retries with a live
+     * countdown when Dacia/Renault returns 409/409100/409001 ("previous command still in progress").
+     */
+    private suspend fun executeVehicleCommand(
+        vehicle: VehicleEntity,
+        actionLabel: String,
+        onProgress: (String) -> Unit,
+        block: suspend (KamereonAuthContext) -> Unit
+    ) {
+        val mutex = commandLocks.computeIfAbsent(vehicle.vin) { Mutex() }
+        if (mutex.isLocked) {
+            onProgress("Čekám na dokončení předchozího příkazu…")
+        }
+        mutex.withLock {
+            val retryDelaysSec = intArrayOf(5, 7, 10, 12, 15)
+            var attempt = 0
+            while (true) {
+                onProgress(
+                    if (attempt == 0) actionLabel
+                    else "$actionLabel (pokus ${attempt + 1}/${retryDelaysSec.size + 1})"
+                )
+                try {
+                    executeWithAuthRetryOnce(vehicle, block)
+                    return
+                } catch (busy: CommandInProgressException) {
+                    if (attempt >= retryDelaysSec.size) {
+                        throw busy
+                    }
+                    val waitSec = retryDelaysSec[attempt]
+                    logStore.log(
+                        category = LogCategory.COMMAND,
+                        method = "QUEUE",
+                        endpoint = vehicle.vin,
+                        message = "Server zpracovává předchozí požadavek (${busy.errorCode}), opakuji za ${waitSec} s (pokus ${attempt + 1}/${retryDelaysSec.size})."
+                    )
+                    for (remaining in waitSec downTo 1) {
+                        onProgress(
+                            "Vůz ještě zpracovává předchozí požadavek – automaticky zkusím znovu za $remaining s (${attempt + 1}/${retryDelaysSec.size})…"
+                        )
+                        delay(1000L)
+                    }
+                    attempt++
+                }
+            }
+        }
+    }
+
+    private suspend fun executeWithAuthRetryOnce(
         vehicle: VehicleEntity,
         block: suspend (KamereonAuthContext) -> Unit
     ) {
