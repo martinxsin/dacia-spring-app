@@ -54,7 +54,9 @@ class ChargingSchedulesViewModel(
                     settings = cachedSettings ?: it.settings
                 )
             }
-            refreshFromServer(forceOverwrite = false)
+            if (cachedSettings == null && !container.rateLimitGuard.isBlocked()) {
+                refreshFromServer(forceOverwrite = false)
+            }
         }
     }
 

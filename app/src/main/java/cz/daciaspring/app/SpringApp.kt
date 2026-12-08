@@ -5,6 +5,7 @@ import android.content.Context
 import cz.daciaspring.app.data.api.DiagnosticLogStore
 import cz.daciaspring.app.data.api.GigyaClient
 import cz.daciaspring.app.data.api.KamereonClient
+import cz.daciaspring.app.data.api.RateLimitGuard
 import cz.daciaspring.app.data.crypto.AndroidKeystoreVault
 import cz.daciaspring.app.data.local.SettingsStore
 import cz.daciaspring.app.data.local.SpringDatabase
@@ -21,13 +22,14 @@ class AppContainer(context: Context) {
     private val appContext = context.applicationContext
 
     val diagnosticLogStore = DiagnosticLogStore()
+    val rateLimitGuard = RateLimitGuard(appContext)
     val settingsStore = SettingsStore(appContext)
     val database = SpringDatabase.build(appContext)
     val secretVault = AndroidKeystoreVault(appContext)
 
     private val okHttpClient = GigyaClient.defaultOkHttpClient()
-    val gigyaClient = GigyaClient(diagnosticLogStore, okHttpClient)
-    val kamereonClient = KamereonClient(diagnosticLogStore, okHttpClient)
+    val gigyaClient = GigyaClient(diagnosticLogStore, okHttpClient, rateLimitGuard)
+    val kamereonClient = KamereonClient(diagnosticLogStore, okHttpClient, rateLimitGuard)
 
     val accountRepository = AccountRepository(
         dao = database.springDao(),
@@ -43,6 +45,7 @@ class AppContainer(context: Context) {
         accountRepository = accountRepository,
         kamereonClient = kamereonClient,
         logStore = diagnosticLogStore,
+        rateLimitGuard = rateLimitGuard,
         onSnapshotUpdated = {
             runCatching { SpringWidget.updateAllWidgets(appContext) }
         }
@@ -60,7 +63,8 @@ class SpringApp : Application() {
         container = AppContainer(this)
         appScope.launch {
             val minutes = container.settingsStore.currentSettings().widgetRefreshMinutes
-            WidgetRefreshWorker.schedule(this@SpringApp, minutes)
+            // KEEP existing periodic schedule on cold start so reopening the app never triggers extra background runs.
+            WidgetRefreshWorker.schedule(this@SpringApp, minutes, replaceExisting = false)
         }
     }
 }

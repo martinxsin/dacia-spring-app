@@ -1,5 +1,6 @@
 package cz.daciaspring.app.data.api
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -29,5 +30,21 @@ class DiagnosticLogStoreTest {
         assertFalse(exported.contains("signature123456"))
         assertTrue(exported.contains("***REDACTED***"))
         assertTrue(exported.contains("\"socTarget\":80"))
+    }
+
+    @Test
+    fun `hourly request stats counts Kamereon, Auth, and Error entries excluding internal QUEUE events`() {
+        val store = DiagnosticLogStore()
+        store.log(LogCategory.API, "GET", "/battery-status", 200)
+        store.log(LogCategory.COMMAND, "POST", "/soc-levels", 200)
+        store.log(LogCategory.AUTH, "POST", "/accounts.getJWT", 200)
+        store.log(LogCategory.ERROR, "GET", "/location", 500)
+        store.log(LogCategory.COMMAND, "QUEUE", "UU1SPRING", message = "Waiting")
+
+        val stats = store.getLastHourStats()
+        assertEquals(4, stats.total)
+        assertEquals(2, stats.kamereonCount)
+        assertEquals(1, stats.authCount)
+        assertEquals(1, stats.errorCount)
     }
 }

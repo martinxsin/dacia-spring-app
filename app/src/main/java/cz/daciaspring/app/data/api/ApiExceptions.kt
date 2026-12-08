@@ -52,6 +52,13 @@ class CommandInProgressException(
     technicalDetail: String? = null
 ) : ServerApiException(httpCode, errorCode, userMessage, technicalDetail)
 
+class RateLimitException(
+    httpCode: Int?,
+    errorCode: String?,
+    userMessage: String = "Server Dacia/Renault dočasně omezil požadavky. Automatické dotazy byly pozastaveny.",
+    technicalDetail: String? = null
+) : ServerApiException(httpCode, errorCode, userMessage, technicalDetail)
+
 class UnsupportedEndpointException(
     val endpointName: String,
     val modelCode: String?

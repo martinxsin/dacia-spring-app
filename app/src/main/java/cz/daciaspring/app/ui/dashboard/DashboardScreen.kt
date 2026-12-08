@@ -247,6 +247,47 @@ fun DashboardScreen(
                     }
                 } else Unit
 
+                // Rate-limit circuit breaker banner
+                if (state.rateLimitState.isBlocked()) {
+                    val remMin = state.rateLimitState.remainingMinutes()
+                    val untilStr = Formatters.formatShortTime(state.rateLimitState.blockedUntilEpochMs)
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Default.Warning,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Pozastaveny automatické dotazy (do $untilStr, ~$remMin min)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                                Text(
+                                    text = state.rateLimitState.reason
+                                        ?: "Server Dacia omezil požadavky – widget i automatická obnova jsou dočasně pozastaveny.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
+                            TextButton(onClick = { viewModel.clearRateLimitPause() }) {
+                                Text("Zrušit")
+                            }
+                        }
+                    }
+                }
+
                 // Auth expired or refresh error banner
                 StatusAndErrorSection(
                     selected = selected,

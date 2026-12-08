@@ -23,7 +23,10 @@ data class AppSettings(
     val customKamereonApiKey: String = "",
     val customGigyaApiKey: String = "",
     val selectedVehicleVin: String? = null,
-    val widgetRefreshMinutes: Int = 30,
+    /** Minimum age (in minutes) before auto-refreshing when opening app or switching cars. 0 = manual only. */
+    val autoRefreshMinutes: Int = 10,
+    /** Background widget refresh interval in minutes (battery-status only). 0 = disabled. */
+    val widgetRefreshMinutes: Int = 60,
     val defaultHvacTempC: Double = 21.0
 ) {
     fun resolveLocaleConfig(overrideLocale: String? = null): LocaleConfig {
@@ -43,7 +46,8 @@ class SettingsStore(private val context: Context) {
             customKamereonApiKey = prefs[KEY_KAMEREON_API_KEY] ?: "",
             customGigyaApiKey = prefs[KEY_GIGYA_API_KEY] ?: "",
             selectedVehicleVin = prefs[KEY_SELECTED_VIN],
-            widgetRefreshMinutes = prefs[KEY_WIDGET_REFRESH_MINUTES] ?: 30,
+            autoRefreshMinutes = prefs[KEY_AUTO_REFRESH_MINUTES] ?: 10,
+            widgetRefreshMinutes = prefs[KEY_WIDGET_REFRESH_MINUTES] ?: 60,
             defaultHvacTempC = prefs[KEY_DEFAULT_HVAC_TEMP] ?: 21.0
         )
     }
@@ -68,8 +72,12 @@ class SettingsStore(private val context: Context) {
         }
     }
 
+    suspend fun setAutoRefreshMinutes(minutes: Int) {
+        context.settingsDataStore.edit { it[KEY_AUTO_REFRESH_MINUTES] = minutes.coerceAtLeast(0) }
+    }
+
     suspend fun setWidgetRefreshMinutes(minutes: Int) {
-        context.settingsDataStore.edit { it[KEY_WIDGET_REFRESH_MINUTES] = minutes }
+        context.settingsDataStore.edit { it[KEY_WIDGET_REFRESH_MINUTES] = minutes.coerceAtLeast(0) }
     }
 
     suspend fun setDefaultHvacTempC(tempC: Double) {
@@ -81,6 +89,7 @@ class SettingsStore(private val context: Context) {
         private val KEY_KAMEREON_API_KEY = stringPreferencesKey("custom_kamereon_api_key")
         private val KEY_GIGYA_API_KEY = stringPreferencesKey("custom_gigya_api_key")
         private val KEY_SELECTED_VIN = stringPreferencesKey("selected_vehicle_vin")
+        private val KEY_AUTO_REFRESH_MINUTES = intPreferencesKey("auto_refresh_minutes")
         private val KEY_WIDGET_REFRESH_MINUTES = intPreferencesKey("widget_refresh_minutes")
         private val KEY_DEFAULT_HVAC_TEMP = doublePreferencesKey("default_hvac_temp")
     }

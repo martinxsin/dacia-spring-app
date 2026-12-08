@@ -137,19 +137,37 @@ class KamereonClientTest {
     }
 
     @Test
-    fun `GET retries on transient HTTP 503 and recovers`() = runTest {
+    fun `GET does not hammer server by retrying HTTP 503`() = runTest {
         server.enqueue(MockResponse().setResponseCode(503).setBody("""{"errors":[{"errorCode":"err.tech.500","errorMessage":"upstream"}]}"""))
+
+        var serverErrorCaught = false
+        try {
+            client.getBatteryStatus(auth, "acc-1", "UU1SPRING123")
+        } catch (_: ServerApiException) {
+            serverErrorCaught = true
+        }
+        assertTrue(serverErrorCaught)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `HTTP 429 overloaded throws RateLimitException and trips RateLimitGuard`() = runTest {
+        val guard = RateLimitGuard()
+        val guardedClient = KamereonClient(logStore, rateLimitGuard = guard)
         server.enqueue(
-            MockResponse().setBody(
-                """{"data":{"type":"Car","attributes":{"batteryLevel":77,"batteryAutonomy":184,"plugStatus":1,"chargingStatus":1.0,"chargingInstantaneousPower":6.6,"chargingRemainingTime":45}}}"""
+            MockResponse().setResponseCode(429).setBody(
+                """{"errors":[{"errorCode":"err.func.wired.overloaded","errorMessage":"Too many requests"}]}"""
             )
         )
-
-        val battery = client.getBatteryStatus(auth, "acc-1", "UU1SPRING123")
-        assertEquals(77, battery?.batteryLevel)
-        assertEquals(184, battery?.batteryAutonomy)
-        assertEquals(6.6, battery?.chargingInstantaneousPower ?: 0.0, 0.01)
-        assertEquals(2, server.requestCount)
+        var rateLimited = false
+        try {
+            guardedClient.getBatteryStatus(auth, "acc-1", "UU1SPRING123")
+        } catch (_: RateLimitException) {
+            rateLimited = true
+        }
+        assertTrue(rateLimited)
+        assertTrue(guard.isBlocked())
+        assertEquals(1, server.requestCount)
     }
 
     @Test

@@ -22,6 +22,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -92,6 +93,69 @@ fun SettingsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            // Rate-limit friendly refresh settings
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Omezení počtu požadavků (ochrana účtu)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Při otevření aplikace nebo přepnutí vozu se hned zobrazí uložená cache. Nový dotaz na server Dacia se odešle automaticky až po uplynutí zvoleného času (nebo kdykoli ručně potažením dolů).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    val autoOptions = listOf(0 to "Jen ručně", 5 to "5 min", 10 to "10 min", 30 to "30 min")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        autoOptions.forEach { (mins, label) ->
+                            FilterChip(
+                                selected = settings.autoRefreshMinutes == mins,
+                                onClick = {
+                                    scope.launch {
+                                        container.settingsStore.setAutoRefreshMinutes(mins)
+                                        snackbarHostState.showSnackbar("Automatická obnova: $label")
+                                    }
+                                },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+
+                    HorizontalDivider()
+
+                    Text(
+                        text = "Automatická obnova widgetu",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Widget na pozadí stahuje úsporně pouze stav baterie (1 požadavek místo 6) a běží jen tehdy, když máte widget umístěný na ploše.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    val widgetOptions = listOf(0 to "Vypnuto", 30 to "30 min", 60 to "60 min", 120 to "2 h")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        widgetOptions.forEach { (mins, label) ->
+                            FilterChip(
+                                selected = settings.widgetRefreshMinutes == mins,
+                                onClick = {
+                                    scope.launch {
+                                        container.settingsStore.setWidgetRefreshMinutes(mins)
+                                        WidgetRefreshWorker.schedule(context, mins, replaceExisting = true)
+                                        snackbarHostState.showSnackbar("Interval widgetu: $label")
+                                    }
+                                },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+                }
+            }
+
             // Kamereon API key card
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -208,41 +272,6 @@ fun SettingsScreen(
                             }
                         }) {
                             Text("Výchozí")
-                        }
-                    }
-                }
-            }
-
-            // Widget background refresh interval
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Automatická obnova widgetu",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = "Jak často se má na pozadí aktualizovat stav baterie pro widget na ploše.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    val options = listOf(0 to "Vypnuto", 15 to "15 min", 30 to "30 min", 60 to "60 min")
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        options.forEach { (mins, label) ->
-                            FilterChip(
-                                selected = settings.widgetRefreshMinutes == mins,
-                                onClick = {
-                                    scope.launch {
-                                        container.settingsStore.setWidgetRefreshMinutes(mins)
-                                        WidgetRefreshWorker.schedule(context, mins)
-                                        snackbarHostState.showSnackbar("Interval widgetu: $label")
-                                    }
-                                },
-                                label = { Text(label) }
-                            )
                         }
                     }
                 }

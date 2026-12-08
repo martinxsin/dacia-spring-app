@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import cz.daciaspring.app.AppContainer
+import cz.daciaspring.app.data.api.RateLimitState
 import cz.daciaspring.app.data.api.SpringApiException
 import cz.daciaspring.app.data.api.dto.EvSettingsDto
 import cz.daciaspring.app.data.local.AppSettings
@@ -24,6 +25,7 @@ data class DashboardUiState(
     val selectedVehicle: VehicleWithSnapshot? = null,
     val evSettings: EvSettingsDto? = null,
     val settings: AppSettings = AppSettings(),
+    val rateLimitState: RateLimitState = RateLimitState(),
     val isRefreshing: Boolean = false,
     val activeCommandLabel: String? = null,
     val cooldownSecondsRemaining: Int = 0,
@@ -36,7 +38,7 @@ class DashboardViewModel(
 ) : ViewModel() {
 
     private val _transient = MutableStateFlow(TransientState())
-    private var initialAutoRefreshedVin: String? = null
+    private var initialCheckedVin: String? = null
     private var activeCommandJob: Job? = null
     private var cooldownJob: Job? = null
 
@@ -51,8 +53,9 @@ class DashboardViewModel(
     val uiState: StateFlow<DashboardUiState> = combine(
         container.vehicleRepository.observeVehicles(),
         container.settingsStore.settingsFlow,
+        container.rateLimitGuard.state,
         _transient
-    ) { vehicles, settings, transient ->
+    ) { vehicles, settings, rateLimit, transient ->
         val selected = vehicles.firstOrNull { it.vehicle.vin == settings.selectedVehicleVin }
             ?: vehicles.firstOrNull()
         val parsedEvSettings = container.vehicleRepository.parseEvSettingsOrNull(selected?.snapshot?.evSettingsJson)
@@ -61,6 +64,7 @@ class DashboardViewModel(
             selectedVehicle = selected,
             evSettings = parsedEvSettings,
             settings = settings,
+            rateLimitState = rateLimit,
             isRefreshing = transient.isRefreshing,
             activeCommandLabel = transient.activeCommandLabel,
             cooldownSecondsRemaining = transient.cooldownSecondsRemaining,
@@ -74,15 +78,26 @@ class DashboardViewModel(
     )
 
     init {
-        // Silently refresh selected vehicle once cache has loaded (cache-first UX)
+        // Respect autoRefreshMinutes & RateLimitGuard: never spam Dacia servers when reopening the app
         viewModelScope.launch {
             uiState.collect { state ->
-                val vin = state.selectedVehicle?.vehicle?.vin
-                if (vin != null && vin != initialAutoRefreshedVin) {
-                    initialAutoRefreshedVin = vin
-                    refreshSelected(silent = true)
+                val sel = state.selectedVehicle
+                val vin = sel?.vehicle?.vin
+                if (vin != null && vin != initialCheckedVin) {
+                    initialCheckedVin = vin
+                    maybeAutoRefresh(vin, sel.snapshot?.lastFetchedEpochMs ?: 0L, state.settings.autoRefreshMinutes)
                 }
             }
+        }
+    }
+
+    private fun maybeAutoRefresh(vin: String, lastFetchedMs: Long, autoRefreshMinutes: Int) {
+        if (autoRefreshMinutes <= 0) return
+        if (container.rateLimitGuard.isBlocked()) return
+        val ageMs = System.currentTimeMillis() - lastFetchedMs
+        val ttlMs = autoRefreshMinutes * 60_000L
+        if (lastFetchedMs <= 0L || ageMs >= ttlMs) {
+            refreshVehicle(vin, silent = true, fullRefresh = false)
         }
     }
 
@@ -90,23 +105,26 @@ class DashboardViewModel(
         viewModelScope.launch {
             container.settingsStore.setSelectedVehicleVin(vin)
             val cached = container.vehicleRepository.getVehicle(vin)
-            val staleMs = System.currentTimeMillis() - (cached?.snapshot?.lastFetchedEpochMs ?: 0L)
-            if (staleMs > 60_000L) {
-                refreshVehicle(vin, silent = true)
-            }
+            val autoMinutes = container.settingsStore.currentSettings().autoRefreshMinutes
+            maybeAutoRefresh(vin, cached?.snapshot?.lastFetchedEpochMs ?: 0L, autoMinutes)
         }
     }
 
     fun refreshSelected(silent: Boolean = false) {
         val vin = uiState.value.selectedVehicle?.vehicle?.vin ?: return
-        refreshVehicle(vin, silent)
+        refreshVehicle(vin, silent = silent, fullRefresh = !silent)
     }
 
-    private fun refreshVehicle(vin: String, silent: Boolean) {
+    fun clearRateLimitPause() {
+        container.rateLimitGuard.clear()
+        _transient.update { it.copy(snackbarMessage = "Pauza po omezení požadavků byla zrušena.") }
+    }
+
+    private fun refreshVehicle(vin: String, silent: Boolean, fullRefresh: Boolean) {
         if (_transient.value.isRefreshing) return
         viewModelScope.launch {
             _transient.update { it.copy(isRefreshing = true) }
-            val outcome = container.vehicleRepository.refreshVehicle(vin)
+            val outcome = container.vehicleRepository.refreshVehicle(vin, fullRefresh = fullRefresh)
             _transient.update {
                 it.copy(
                     isRefreshing = false,

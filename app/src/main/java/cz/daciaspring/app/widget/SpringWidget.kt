@@ -229,12 +229,16 @@ class SpringWidget : GlanceAppWidget() {
 class RefreshWidgetAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
         val app = context.applicationContext as SpringApp
+        if (app.container.rateLimitGuard.isBlocked()) {
+            SpringWidget().update(context, glanceId)
+            return
+        }
         val manager = GlanceAppWidgetManager(context)
         val appWidgetId = runCatching { manager.getAppWidgetId(glanceId) }.getOrDefault(-1)
         val boundVin = if (appWidgetId != -1) WidgetPrefs.getVinForWidget(context, appWidgetId) else null
         val targetVin = boundVin ?: app.container.vehicleRepository.getVehicles().firstOrNull()?.vehicle?.vin
         if (targetVin != null) {
-            runCatching { app.container.vehicleRepository.refreshVehicle(targetVin) }
+            runCatching { app.container.vehicleRepository.refreshBatteryOnly(targetVin) }
         }
         SpringWidget().update(context, glanceId)
     }

@@ -9,6 +9,7 @@ import cz.daciaspring.app.data.api.KamereonAuthContext
 import cz.daciaspring.app.data.api.KamereonClient
 import cz.daciaspring.app.data.api.LogCategory
 import cz.daciaspring.app.data.api.NetworkException
+import cz.daciaspring.app.data.api.RateLimitGuard
 import cz.daciaspring.app.data.api.SpringApiException
 import cz.daciaspring.app.data.api.dto.EvSettingsDto
 import cz.daciaspring.app.data.local.SpringDao
@@ -27,7 +28,8 @@ data class RefreshOutcome(
     val succeeded: Boolean,
     val errorMessage: String? = null,
     val isNetworkError: Boolean = false,
-    val authExpired: Boolean = false
+    val authExpired: Boolean = false,
+    val skippedRateLimit: Boolean = false
 )
 
 class VehicleRepository(
@@ -35,9 +37,11 @@ class VehicleRepository(
     private val accountRepository: AccountRepository,
     private val kamereonClient: KamereonClient,
     private val logStore: DiagnosticLogStore,
+    private val rateLimitGuard: RateLimitGuard = RateLimitGuard(),
     private val onSnapshotUpdated: suspend (String) -> Unit = {}
 ) {
     private val commandLocks = ConcurrentHashMap<String, Mutex>()
+    private val lastFullDetailsFetchMs = ConcurrentHashMap<String, Long>()
 
     fun observeVehicles(): Flow<List<VehicleWithSnapshot>> = dao.observeVehiclesWithSnapshots()
 
@@ -51,15 +55,74 @@ class VehicleRepository(
     }
 
     /**
-     * Cache-first refresh: fetches battery-status, soc-levels (if supported), cockpit, location,
-     * and hvac-status in parallel and merges non-null results onto the existing cached snapshot.
+     * Ultra-lean 1-request refresh (battery-status only) designed for home screen widget updates.
      */
-    suspend fun refreshVehicle(vin: String): RefreshOutcome {
+    suspend fun refreshBatteryOnly(vin: String): RefreshOutcome {
+        if (rateLimitGuard.isBlocked()) {
+            return RefreshOutcome(false, rateLimitGuard.state.value.reason, skippedRateLimit = true)
+        }
+        val vehicle = dao.getVehicleByVin(vin)
+            ?: return RefreshOutcome(false, "Vozidlo nebylo nalezeno.")
+        val existing = dao.getSnapshot(vin) ?: VehicleSnapshotEntity(vin = vin)
+        val caps = EndpointRegistry.capabilitiesFor(vehicle.modelCode)
+
+        return try {
+            var battery: cz.daciaspring.app.data.api.dto.BatteryStatusAttributesDto? = null
+            executeWithAuthRetryOnce(vehicle) { auth ->
+                battery = kamereonClient.getBatteryStatus(auth, vehicle.kamereonAccountId, vin)
+            }
+            val powerKw = battery?.chargingInstantaneousPower?.let { raw ->
+                if (caps.reportsPowerInWatts) raw / 1000.0 else raw
+            }
+            val merged = existing.copy(
+                batteryLevel = battery?.batteryLevel ?: existing.batteryLevel,
+                batteryAutonomyKm = battery?.batteryAutonomy ?: existing.batteryAutonomyKm,
+                batteryTemperatureC = battery?.batteryTemperature ?: existing.batteryTemperatureC,
+                batteryCapacityKwh = battery?.batteryCapacity ?: existing.batteryCapacityKwh,
+                batteryAvailableEnergyKwh = battery?.batteryAvailableEnergy ?: existing.batteryAvailableEnergyKwh,
+                plugStatus = battery?.plugStatus ?: existing.plugStatus,
+                chargingStatus = battery?.chargingStatus ?: existing.chargingStatus,
+                chargingInstantaneousPowerKw = if (battery != null) powerKw else existing.chargingInstantaneousPowerKw,
+                chargingRemainingTimeMin = if (battery != null) battery?.chargingRemainingTime else existing.chargingRemainingTimeMin,
+                batteryTimestamp = battery?.timestamp ?: existing.batteryTimestamp,
+                lastFetchedEpochMs = if (battery != null) System.currentTimeMillis() else existing.lastFetchedEpochMs,
+                lastRefreshError = null,
+                lastRefreshErrorIsNetwork = false
+            )
+            dao.upsertSnapshot(merged)
+            onSnapshotUpdated(vin)
+            RefreshOutcome(succeeded = battery != null)
+        } catch (e: AuthExpiredException) {
+            saveErrorOnSnapshot(existing, e.userMessage, isNetwork = false)
+            RefreshOutcome(false, e.userMessage, authExpired = true)
+        } catch (e: SpringApiException) {
+            val isNet = e is NetworkException
+            saveErrorOnSnapshot(existing, e.userMessage, isNetwork = isNet)
+            RefreshOutcome(false, e.userMessage, isNetworkError = isNet)
+        }
+    }
+
+    /**
+     * Cache-first refresh.
+     * - When fullRefresh = false (automatic background refresh), fetches ONLY battery-status + hvac-status
+     *   (2 requests instead of 6), and only fetches slow-changing endpoints (cockpit, location, soc-levels,
+     *   ev/settings) if they haven't been refreshed in the last 30 minutes.
+     * - When fullRefresh = true (explicit manual pull-to-refresh), fetches all supported endpoints.
+     */
+    suspend fun refreshVehicle(vin: String, fullRefresh: Boolean = true): RefreshOutcome {
+        if (!fullRefresh && rateLimitGuard.isBlocked()) {
+            return RefreshOutcome(false, rateLimitGuard.state.value.reason, skippedRateLimit = true)
+        }
         val vehicle = dao.getVehicleByVin(vin)
             ?: return RefreshOutcome(false, "Vozidlo nebylo nalezeno.")
 
         val existing = dao.getSnapshot(vin) ?: VehicleSnapshotEntity(vin = vin)
         val caps = EndpointRegistry.capabilitiesFor(vehicle.modelCode)
+        val nowMs = System.currentTimeMillis()
+        val lastDetails = lastFullDetailsFetchMs[vin] ?: 0L
+        val includeSlowEndpoints = fullRefresh ||
+            existing.totalMileageKm == null ||
+            (nowMs - lastDetails) > FULL_DETAILS_TTL_MS
 
         val auth = try {
             accountRepository.getValidKamereonAuth(vehicle.accountLocalId)
@@ -74,11 +137,11 @@ class VehicleRepository(
 
         // First try with current JWT; if Kamereon returns 401 once, force-refresh JWT and retry once
         return try {
-            fetchAndMerge(vehicle, existing, caps, auth)
+            fetchAndMerge(vehicle, existing, caps, auth, includeSlowEndpoints)
         } catch (e: AuthExpiredException) {
             try {
                 val freshAuth = accountRepository.getValidKamereonAuth(vehicle.accountLocalId, forceRefreshJwt = true)
-                fetchAndMerge(vehicle, existing, caps, freshAuth)
+                fetchAndMerge(vehicle, existing, caps, freshAuth, includeSlowEndpoints)
             } catch (retryErr: AuthExpiredException) {
                 accountRepository.markAccountAuthExpired(vehicle.accountLocalId, retryErr.userMessage)
                 saveErrorOnSnapshot(existing, retryErr.userMessage, isNetwork = false)
@@ -95,29 +158,38 @@ class VehicleRepository(
         vehicle: VehicleEntity,
         existing: VehicleSnapshotEntity,
         caps: cz.daciaspring.app.data.api.VehicleCapabilities,
-        auth: KamereonAuthContext
+        auth: KamereonAuthContext,
+        includeSlowEndpoints: Boolean
     ): RefreshOutcome = supervisorScope {
         val batteryDeferred = async {
             runCatching { kamereonClient.getBatteryStatus(auth, vehicle.kamereonAccountId, vehicle.vin) }
         }
+        val hvacDeferred = async {
+            runCatching { kamereonClient.getHvacStatus(auth, vehicle.kamereonAccountId, vehicle.vin) }
+        }
         val socDeferred = async {
-            if (caps.supportsSocLevels) {
+            if (includeSlowEndpoints && caps.supportsSocLevels) {
                 runCatching { kamereonClient.getSocLevels(auth, vehicle.kamereonAccountId, vehicle.vin) }
             } else {
                 Result.success(null)
             }
         }
         val cockpitDeferred = async {
-            runCatching { kamereonClient.getCockpit(auth, vehicle.kamereonAccountId, vehicle.vin) }
+            if (includeSlowEndpoints) {
+                runCatching { kamereonClient.getCockpit(auth, vehicle.kamereonAccountId, vehicle.vin) }
+            } else {
+                Result.success(null)
+            }
         }
         val locationDeferred = async {
-            runCatching { kamereonClient.getLocation(auth, vehicle.kamereonAccountId, vehicle.vin) }
-        }
-        val hvacDeferred = async {
-            runCatching { kamereonClient.getHvacStatus(auth, vehicle.kamereonAccountId, vehicle.vin) }
+            if (includeSlowEndpoints) {
+                runCatching { kamereonClient.getLocation(auth, vehicle.kamereonAccountId, vehicle.vin) }
+            } else {
+                Result.success(null)
+            }
         }
         val evSettingsDeferred = async {
-            if (caps.supportsEvSettingsSchedule) {
+            if (includeSlowEndpoints && caps.supportsEvSettingsSchedule) {
                 runCatching { kamereonClient.getEvSettingsRaw(auth, vehicle.kamereonAccountId, vehicle.vin) }
             } else {
                 Result.success(null)
@@ -151,6 +223,9 @@ class VehicleRepository(
 
         val anySuccess = battery != null || soc != null || cockpit != null ||
             location != null || hvac != null || evSettingsRaw != null
+        if (includeSlowEndpoints && (cockpit != null || location != null || soc != null || evSettingsRaw != null)) {
+            lastFullDetailsFetchMs[vehicle.vin] = System.currentTimeMillis()
+        }
         val powerKw = battery?.chargingInstantaneousPower?.let { raw ->
             if (caps.reportsPowerInWatts) raw / 1000.0 else raw
         }
@@ -411,7 +486,8 @@ class VehicleRepository(
             onProgress("Čekám na dokončení předchozího příkazu…")
         }
         mutex.withLock {
-            val retryDelaysSec = intArrayOf(5, 7, 10, 12, 15)
+            // Gentle retry: max 2 automatic retries (12 s, 20 s) so we never spam Dacia servers
+            val retryDelaysSec = intArrayOf(12, 20)
             var attempt = 0
             while (true) {
                 onProgress(
@@ -479,5 +555,9 @@ class VehicleRepository(
                 lastRefreshErrorIsNetwork = isNetwork
             )
         )
+    }
+
+    companion object {
+        private const val FULL_DETAILS_TTL_MS = 30 * 60_000L
     }
 }

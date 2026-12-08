@@ -110,6 +110,22 @@ fun DiagnosticsScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
+            val stats = remember(entries) { logStore.getLastHourStats() }
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = MaterialTheme.shapes.medium
+            ) {
+                Text(
+                    text = "Za posledních 60 min: ${stats.total} požadavků (Kamereon: ${stats.kamereonCount} · Gigya/Auth: ${stats.authCount} · Chyby: ${stats.errorCount})",
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
             FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()

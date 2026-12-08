@@ -18,15 +18,22 @@ class WidgetRefreshWorker(
 
     override suspend fun doWork(): Result {
         val app = applicationContext as SpringApp
-        val repo = app.container.vehicleRepository
+        if (app.container.rateLimitGuard.isBlocked()) {
+            // Respect rate-limit circuit breaker silently without hitting Dacia servers.
+            return Result.success()
+        }
 
+        val repo = app.container.vehicleRepository
         val boundVins = WidgetPrefs.getAllBoundVins(applicationContext).toMutableSet()
         if (boundVins.isEmpty()) {
-            app.container.settingsStore.currentSettings().selectedVehicleVin?.let { boundVins.add(it) }
+            // Do not poll if user hasn't placed/bound any widget.
+            return Result.success()
         }
 
         for (vin in boundVins) {
-            runCatching { repo.refreshVehicle(vin) }
+            if (app.container.rateLimitGuard.isBlocked()) break
+            // Lean 1-request battery-status fetch instead of 6 endpoints.
+            runCatching { repo.refreshBatteryOnly(vin) }
         }
         SpringWidget.updateAllWidgets(applicationContext)
         return Result.success()
@@ -35,7 +42,7 @@ class WidgetRefreshWorker(
     companion object {
         private const val WORK_NAME = "spring_widget_periodic_refresh"
 
-        fun schedule(context: Context, intervalMinutes: Int) {
+        fun schedule(context: Context, intervalMinutes: Int, replaceExisting: Boolean = true) {
             val wm = WorkManager.getInstance(context)
             if (intervalMinutes <= 0) {
                 wm.cancelUniqueWork(WORK_NAME)
@@ -50,7 +57,7 @@ class WidgetRefreshWorker(
                 .build()
             wm.enqueueUniquePeriodicWork(
                 WORK_NAME,
-                ExistingPeriodicWorkPolicy.UPDATE,
+                if (replaceExisting) ExistingPeriodicWorkPolicy.UPDATE else ExistingPeriodicWorkPolicy.KEEP,
                 request
             )
         }

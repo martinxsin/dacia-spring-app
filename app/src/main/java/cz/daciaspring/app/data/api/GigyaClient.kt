@@ -50,7 +50,8 @@ data class GigyaJwtResult(
 
 class GigyaClient(
     private val logStore: DiagnosticLogStore,
-    baseOkHttp: OkHttpClient = defaultOkHttpClient()
+    baseOkHttp: OkHttpClient = defaultOkHttpClient(),
+    private val rateLimitGuard: RateLimitGuard = RateLimitGuard()
 ) {
     // Explicitly disable shared CookieJar so multiple Dacia accounts never leak cookies into each other.
     private val httpClient: OkHttpClient = baseOkHttp.newBuilder()
@@ -372,6 +373,11 @@ class GigyaClient(
                     durationMs = duration,
                     message = safeSummary
                 )
+                if (response.code == 429) {
+                    val msg = "Přihlašovací server Dacia/Gigya dočasně omezil požadavky (HTTP 429). Automatické dotazy byly pozastaveny."
+                    rateLimitGuard.trip(RateLimitGuard.GIGYA_LOCKOUT_COOLDOWN_MINUTES, msg)
+                    throw RateLimitException(httpCode = 429, errorCode = "429", userMessage = msg)
+                }
                 if (!response.isSuccessful && text.isBlank()) {
                     throw ServerApiException(
                         httpCode = response.code,
@@ -408,6 +414,25 @@ class GigyaClient(
         }
         if (errorCode == ApiConstants.GIGYA_ERR_INVALID_CREDENTIALS) {
             throw InvalidCredentialsException(technicalDetail = details)
+        }
+        val lowerDetails = details?.lowercase().orEmpty()
+        val isRateLimited = errorCode == 403047 ||
+            errorCode == 403048 ||
+            errorCode == 429000 ||
+            errorCode == 429 ||
+            lowerDetails.contains("rate limit") ||
+            lowerDetails.contains("too many") ||
+            lowerDetails.contains("temporarily locked") ||
+            lowerDetails.contains("blocked")
+        if (isRateLimited) {
+            val msg = "Přihlašovací server Dacia dočasně zablokoval požadavky (kód $errorCode). Automatické dotazy byly pozastaveny – počkejte prosím před dalším pokusem."
+            rateLimitGuard.trip(RateLimitGuard.GIGYA_LOCKOUT_COOLDOWN_MINUTES, msg)
+            throw RateLimitException(
+                httpCode = null,
+                errorCode = errorCode.toString(),
+                userMessage = msg,
+                technicalDetail = details
+            )
         }
         if (errorCode == ApiConstants.GIGYA_ERR_TOKEN_EXPIRED_1 ||
             errorCode == ApiConstants.GIGYA_ERR_TOKEN_EXPIRED_2

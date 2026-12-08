@@ -147,4 +147,25 @@ class GigyaClientTest {
         }
         assertTrue(expired)
     }
+
+    @Test
+    fun `Gigya lockout error 403048 throws RateLimitException and trips guard`() = runTest {
+        val guard = RateLimitGuard()
+        val guardedClient = GigyaClient(logStore, rateLimitGuard = guard)
+        val baseUrl = server.url("").toString().trimEnd('/')
+
+        server.enqueue(
+            MockResponse().setBody(
+                """{"errorCode": 403048, "errorDetails": "Rate limit exceeded - too many requests"}"""
+            )
+        )
+        var rateLimited = false
+        try {
+            guardedClient.login(baseUrl, "api-k", "user@example.cz", "secret")
+        } catch (_: RateLimitException) {
+            rateLimited = true
+        }
+        assertTrue(rateLimited)
+        assertTrue(guard.isBlocked())
+    }
 }

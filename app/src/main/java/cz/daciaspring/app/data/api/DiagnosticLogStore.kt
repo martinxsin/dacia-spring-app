@@ -27,6 +27,13 @@ data class DiagnosticEntry(
     val message: String? = null
 )
 
+data class HourlyRequestStats(
+    val total: Int,
+    val kamereonCount: Int,
+    val authCount: Int,
+    val errorCount: Int
+)
+
 class DiagnosticLogStore(
     private val maxEntries: Int = 200
 ) {
@@ -35,6 +42,20 @@ class DiagnosticLogStore(
     private val buffer = ArrayDeque<DiagnosticEntry>(maxEntries)
     private val _entries = MutableStateFlow<List<DiagnosticEntry>>(emptyList())
     val entries: StateFlow<List<DiagnosticEntry>> = _entries.asStateFlow()
+
+    fun getLastHourStats(nowMs: Long = System.currentTimeMillis()): HourlyRequestStats {
+        val cutoff = nowMs - 3_600_000L
+        val recent = entries.value.filter { it.timestampEpochMs >= cutoff && it.method != "QUEUE" }
+        val auth = recent.count { it.category == LogCategory.AUTH }
+        val errors = recent.count { it.category == LogCategory.ERROR }
+        val kamereon = recent.count { it.category == LogCategory.API || it.category == LogCategory.COMMAND }
+        return HourlyRequestStats(
+            total = recent.size,
+            kamereonCount = kamereon,
+            authCount = auth,
+            errorCount = errors
+        )
+    }
 
     fun log(
         category: LogCategory,

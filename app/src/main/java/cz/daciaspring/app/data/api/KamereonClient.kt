@@ -44,7 +44,8 @@ data class KamereonAuthContext(
 
 class KamereonClient(
     private val logStore: DiagnosticLogStore,
-    private val httpClient: OkHttpClient = GigyaClient.defaultOkHttpClient()
+    private val httpClient: OkHttpClient = GigyaClient.defaultOkHttpClient(),
+    private val rateLimitGuard: RateLimitGuard = RateLimitGuard()
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -455,7 +456,7 @@ class KamereonClient(
         method: String,
         path: String,
         category: LogCategory,
-        maxRetries: Int = 2
+        maxRetries: Int = 1
     ): String {
         var attempt = 0
         var lastError: Throwable? = null
@@ -465,13 +466,10 @@ class KamereonClient(
             } catch (e: NetworkException) {
                 lastError = e
                 if (attempt == maxRetries) throw e
-            } catch (e: ServerApiException) {
-                lastError = e
-                val transient = e.httpCode != null && e.httpCode in 500..599
-                if (!transient || attempt == maxRetries) throw e
             }
+            // Never automatically retry HTTP 4xx/5xx/429 server errors so we never amplify load or trigger lockouts.
             attempt++
-            delay(if (attempt == 1) 600L else 1400L)
+            delay(800L)
         }
         throw lastError ?: NetworkException()
     }
@@ -627,9 +625,23 @@ class KamereonClient(
             )
         }
 
+        val isRateLimited = httpCode == 429 ||
+            errorCode == "err.func.wired.overloaded" ||
+            detail?.contains("too many requests", ignoreCase = true) == true ||
+            detail?.contains("rate limit", ignoreCase = true) == true
+
+        if (isRateLimited) {
+            val msg = "Server Dacia/Renault dočasně omezil požadavky (${errorCode ?: "HTTP 429"}). Automatické obnovy i widget byly pozastaveny."
+            rateLimitGuard.trip(RateLimitGuard.DEFAULT_COOLDOWN_MINUTES, msg)
+            return RateLimitException(
+                httpCode = httpCode,
+                errorCode = errorCode ?: "429",
+                userMessage = msg,
+                technicalDetail = detail
+            )
+        }
+
         val message = when {
-            errorCode == "err.func.wired.overloaded" || httpCode == 429 ->
-                "Server Dacia/Renault je dočasně přetížen (limit požadavků). Zkuste to za chvíli."
             errorCode == "err.func.privacy.on" ->
                 "Ve voze je aktivní režim soukromí – sdílení dat z vozu je vypnuto."
             errorCode == "err.func.wired.low.battery.level" ->
