@@ -153,6 +153,33 @@ fun SettingsScreen(
                             )
                         }
                     }
+
+                    HorizontalDivider()
+
+                    Text(
+                        text = "Výchozí nabíječka pro odhad doby nabití",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Používá se na hlavní obrazovce pro rychlý výpočet času nabití (výchozí: Wallbox 16 A · 3,7 kW).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        cz.daciaspring.app.util.ChargerPreset.entries.forEach { preset ->
+                            FilterChip(
+                                selected = settings.defaultChargerPreset == preset,
+                                onClick = {
+                                    scope.launch {
+                                        container.settingsStore.setDefaultChargerPreset(preset)
+                                        snackbarHostState.showSnackbar("Výchozí nabíječka: ${preset.label}")
+                                    }
+                                },
+                                label = { Text(preset.shortLabel) }
+                            )
+                        }
+                    }
                 }
             }
 

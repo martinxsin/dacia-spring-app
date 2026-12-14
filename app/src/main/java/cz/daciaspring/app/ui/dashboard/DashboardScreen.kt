@@ -94,9 +94,10 @@ import cz.daciaspring.app.data.local.VehicleSnapshotEntity
 import cz.daciaspring.app.data.local.VehicleWithSnapshot
 import cz.daciaspring.app.ui.theme.ChargingGreen
 import cz.daciaspring.app.ui.theme.WarningAmber
+import cz.daciaspring.app.util.ChargerPreset
 import cz.daciaspring.app.util.Formatters
 import cz.daciaspring.app.util.SpringChargeCalculator
-import androidx.compose.material.icons.filled.ShowChart
+import androidx.compose.material.icons.automirrored.filled.ShowChart
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -308,6 +309,7 @@ fun DashboardScreen(
                 // Local Spring 26.8 kWh charging estimate & 100% range card (0 API calls)
                 ChargingCalculatorPreviewCard(
                     snapshot = selected.snapshot,
+                    defaultChargerPreset = state.settings.defaultChargerPreset,
                     onOpenStats = { onOpenStats(selected.vehicle.vin) },
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
@@ -1252,6 +1254,7 @@ private fun ChargingSchedulesSummaryCard(
 @Composable
 private fun ChargingCalculatorPreviewCard(
     snapshot: VehicleSnapshotEntity?,
+    defaultChargerPreset: ChargerPreset,
     onOpenStats: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1272,7 +1275,7 @@ private fun ChargingCalculatorPreviewCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Default.ShowChart, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Icon(Icons.AutoMirrored.Filled.ShowChart, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = "Odhad nabíjení & dojezdu",
@@ -1290,25 +1293,25 @@ private fun ChargingCalculatorPreviewCard(
                 }
             }
 
-            if (calc != null && calc.estimates.isNotEmpty()) {
-                val est230 = calc.estimates.firstOrNull { it.powerKw == 2.3 }
-                val est66 = calc.estimates.firstOrNull { it.powerKw == 6.6 }
+            val defaultEst = calc?.estimateFor(defaultChargerPreset)
+            if (calc != null && defaultEst != null) {
+                val durationStr = Formatters.formatRemainingMinutes(defaultEst.estimatedMinutes)
+                    ?: "${defaultEst.estimatedMinutes} min"
+                val finishClock = SpringChargeCalculator.formatEstimatedFinishClock(defaultEst.estimatedMinutes)
                 Text(
-                    text = buildString {
-                        append("${calc.currentSoc} % → ${calc.targetSoc} % (${String.format(czLocale, "%.1f kWh", calc.neededBatteryKwh)}): ")
-                        est230?.let {
-                            append("230 V ~${Formatters.formatRemainingMinutes(it.estimatedMinutes) ?: "${it.estimatedMinutes} min"}")
-                        }
-                        est66?.let {
-                            append(" · 6,6 kW ~${Formatters.formatRemainingMinutes(it.estimatedMinutes) ?: "${it.estimatedMinutes} min"}")
-                        }
-                    },
+                    text = "${calc.currentSoc} % → ${calc.targetSoc} % (${String.format(czLocale, "%.1f kWh", calc.neededBatteryKwh)}) · ${defaultEst.label}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                Text(
+                    text = "Předpokládaný čas nabití: ~$durationStr (při startu teď kolem $finishClock)",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
             } else {
                 Text(
-                    text = "Lokální kalkulačka pro Spring (26,8 kWh) a graf vývoje dojezdu bez dalších dotazů na server.",
+                    text = "Lokální kalkulačka pro Spring (26,8 kWh · ${defaultChargerPreset.shortLabel}) a graf vývoje dojezdu bez dalších dotazů na server.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1318,7 +1321,7 @@ private fun ChargingCalculatorPreviewCard(
                 onClick = onOpenStats,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Icon(Icons.Default.ShowChart, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.AutoMirrored.Filled.ShowChart, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Kalkulačka & grafy")
             }

@@ -15,12 +15,19 @@ class SpringChargeCalculatorTest {
         assertEquals(13.4, calc.neededBatteryKwh, 0.01)
         assertEquals(4, calc.estimates.size)
 
-        val slow230 = calc.estimates.first { it.powerKw == 2.3 }
-        val wallbox66 = calc.estimates.first { it.powerKw == 6.6 }
-        val dc30 = calc.estimates.first { it.powerKw == 30.0 }
+        assertEquals(ChargerPreset.WALLBOX_16A, ChargerPreset.DEFAULT)
+        assertEquals(3.7, ChargerPreset.DEFAULT.powerKw, 0.01)
 
-        assertTrue(slow230.estimatedMinutes > wallbox66.estimatedMinutes)
+        val slow230 = calc.estimates.first { it.preset == ChargerPreset.AC_10A }
+        val wallbox16 = calc.estimateFor(ChargerPreset.DEFAULT)!!
+        val wallbox66 = calc.estimates.first { it.preset == ChargerPreset.WALLBOX_32A }
+        val dc30 = calc.estimates.first { it.preset == ChargerPreset.DC_30KW }
+
+        assertTrue(slow230.estimatedMinutes > wallbox16.estimatedMinutes)
+        assertTrue(wallbox16.estimatedMinutes > wallbox66.estimatedMinutes)
         assertTrue(wallbox66.estimatedMinutes > dc30.estimatedMinutes)
+        // ~13.4 / 0.90 / 3.7 * 60 ≈ 241 min for 16 A wallbox
+        assertTrue(wallbox16.estimatedMinutes in 230..255)
         // ~13.4 / 0.90 / 6.6 * 60 ≈ 135 min
         assertTrue(wallbox66.estimatedMinutes in 125..145)
     }

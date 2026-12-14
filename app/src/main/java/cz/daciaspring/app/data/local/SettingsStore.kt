@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import cz.daciaspring.app.data.api.ApiConstants
 import cz.daciaspring.app.data.api.LocaleConfig
+import cz.daciaspring.app.util.ChargerPreset
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -27,8 +28,13 @@ data class AppSettings(
     val autoRefreshMinutes: Int = 10,
     /** Background widget refresh interval in minutes (battery-status only). 0 = disabled. */
     val widgetRefreshMinutes: Int = 60,
-    val defaultHvacTempC: Double = 21.0
+    val defaultHvacTempC: Double = 21.0,
+    /** Default charger assumed for charging duration estimates (Wallbox 16 A / 3.7 kW by default). */
+    val defaultChargerPresetId: String = ChargerPreset.DEFAULT.id
 ) {
+    val defaultChargerPreset: ChargerPreset
+        get() = ChargerPreset.fromId(defaultChargerPresetId)
+
     fun resolveLocaleConfig(overrideLocale: String? = null): LocaleConfig {
         val base = ApiConstants.localeConfigFor(overrideLocale ?: locale)
         return base.copy(
@@ -48,7 +54,8 @@ class SettingsStore(private val context: Context) {
             selectedVehicleVin = prefs[KEY_SELECTED_VIN],
             autoRefreshMinutes = prefs[KEY_AUTO_REFRESH_MINUTES] ?: 10,
             widgetRefreshMinutes = prefs[KEY_WIDGET_REFRESH_MINUTES] ?: 60,
-            defaultHvacTempC = prefs[KEY_DEFAULT_HVAC_TEMP] ?: 21.0
+            defaultHvacTempC = prefs[KEY_DEFAULT_HVAC_TEMP] ?: 21.0,
+            defaultChargerPresetId = prefs[KEY_DEFAULT_CHARGER_PRESET] ?: ChargerPreset.DEFAULT.id
         )
     }
 
@@ -84,6 +91,10 @@ class SettingsStore(private val context: Context) {
         context.settingsDataStore.edit { it[KEY_DEFAULT_HVAC_TEMP] = tempC }
     }
 
+    suspend fun setDefaultChargerPreset(preset: ChargerPreset) {
+        context.settingsDataStore.edit { it[KEY_DEFAULT_CHARGER_PRESET] = preset.id }
+    }
+
     companion object {
         private val KEY_LOCALE = stringPreferencesKey("locale")
         private val KEY_KAMEREON_API_KEY = stringPreferencesKey("custom_kamereon_api_key")
@@ -92,5 +103,6 @@ class SettingsStore(private val context: Context) {
         private val KEY_AUTO_REFRESH_MINUTES = intPreferencesKey("auto_refresh_minutes")
         private val KEY_WIDGET_REFRESH_MINUTES = intPreferencesKey("widget_refresh_minutes")
         private val KEY_DEFAULT_HVAC_TEMP = doublePreferencesKey("default_hvac_temp")
+        private val KEY_DEFAULT_CHARGER_PRESET = stringPreferencesKey("default_charger_preset")
     }
 }

@@ -16,9 +16,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -29,6 +29,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -37,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,10 +52,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import cz.daciaspring.app.AppContainer
+import cz.daciaspring.app.data.local.AppSettings
 import cz.daciaspring.app.data.local.VehicleHistoryPointEntity
 import cz.daciaspring.app.data.local.VehicleWithSnapshot
+import cz.daciaspring.app.util.ChargerPreset
 import cz.daciaspring.app.util.Formatters
 import cz.daciaspring.app.util.SpringChargeCalculator
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -69,6 +74,9 @@ fun StatsScreen(
 ) {
     val history by container.vehicleRepository.observeHistory(vin)
         .collectAsStateWithLifecycle(initialValue = emptyList())
+    val settings by container.settingsStore.settingsFlow
+        .collectAsStateWithLifecycle(initialValue = AppSettings())
+    val scope = rememberCoroutineScope()
     var vehicle by remember { mutableStateOf<VehicleWithSnapshot?>(null) }
 
     LaunchedEffect(vin) {
@@ -91,6 +99,7 @@ fun StatsScreen(
     val calc = remember(safeFrom, safeTo) { SpringChargeCalculator.calculate(safeFrom, safeTo) }
     val localStats = remember(history) { SpringChargeCalculator.computeLocalStats(history) }
     val currentFullRange = SpringChargeCalculator.estimateFullRangeKm(snap?.batteryLevel, snap?.batteryAutonomyKm)
+    val defaultPreset = settings.defaultChargerPreset
     val czLocale = Locale("cs", "CZ")
 
     Scaffold(
@@ -140,9 +149,22 @@ fun StatsScreen(
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "Orientační doba včetně běžných ztrát AC/DC nabíječky",
+                                text = "Výchozí nabíječka pro přehled: ${defaultPreset.label}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    // Default charger selector chips
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ChargerPreset.entries.forEach { preset ->
+                            FilterChip(
+                                selected = preset == defaultPreset,
+                                onClick = {
+                                    scope.launch { container.settingsStore.setDefaultChargerPreset(preset) }
+                                },
+                                label = { Text(preset.shortLabel) }
                             )
                         }
                     }
@@ -215,22 +237,45 @@ fun StatsScreen(
                         fontWeight = FontWeight.SemiBold
                     )
 
-                    calc.estimates.forEach { est ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                    val orderedEstimates = remember(calc, defaultPreset) {
+                        calc.estimates.sortedByDescending { it.preset == defaultPreset }
+                    }
+                    orderedEstimates.forEach { est ->
+                        val isDefault = est.preset == defaultPreset
+                        val durationText = Formatters.formatRemainingMinutes(est.estimatedMinutes) ?: "${est.estimatedMinutes} min"
+                        val finishText = SpringChargeCalculator.formatEstimatedFinishClock(est.estimatedMinutes)
+                        Surface(
+                            color = if (isDefault) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f) else Color.Transparent,
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                text = est.label,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = "~${Formatters.formatRemainingMinutes(est.estimatedMinutes) ?: "${est.estimatedMinutes} min"}",
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = if (isDefault) 10.dp else 0.dp, vertical = if (isDefault) 8.dp else 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (isDefault) "${est.label} · výchozí" else est.label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (isDefault) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (isDefault) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = "při startu teď hotovo kolem $finishText",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isDefault) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Text(
+                                    text = "~$durationText",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isDefault) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
                         }
                     }
                 }
@@ -362,7 +407,7 @@ private fun HistoryLineChartCard(
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.ShowChart, contentDescription = null, tint = lineColor)
+                Icon(Icons.AutoMirrored.Filled.ShowChart, contentDescription = null, tint = lineColor)
                 Spacer(Modifier.width(8.dp))
                 Column {
                     Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)

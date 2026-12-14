@@ -3,7 +3,27 @@ package cz.daciaspring.app.util
 import cz.daciaspring.app.data.local.VehicleHistoryPointEntity
 import kotlin.math.roundToInt
 
+enum class ChargerPreset(
+    val id: String,
+    val label: String,
+    val shortLabel: String,
+    val powerKw: Double
+) {
+    WALLBOX_16A("wallbox_16a", "Wallbox 16 A (3,7 kW)", "Wallbox 16 A", 3.7),
+    AC_10A("ac_10a", "230 V zásuvka (10 A · 2,3 kW)", "230 V 10 A", 2.3),
+    WALLBOX_32A("wallbox_32a", "Wallbox 32 A (6,6 kW)", "Wallbox 32 A", 6.6),
+    DC_30KW("dc_30kw", "DC rychlonabíječka (30 kW)", "DC 30 kW", 30.0);
+
+    companion object {
+        val DEFAULT: ChargerPreset = WALLBOX_16A
+
+        fun fromId(id: String?): ChargerPreset =
+            entries.firstOrNull { it.id == id } ?: DEFAULT
+    }
+}
+
 data class ChargerEstimate(
+    val preset: ChargerPreset,
     val label: String,
     val powerKw: Double,
     val estimatedMinutes: Int
@@ -14,7 +34,10 @@ data class ChargingCalculation(
     val targetSoc: Int,
     val neededBatteryKwh: Double,
     val estimates: List<ChargerEstimate>
-)
+) {
+    fun estimateFor(preset: ChargerPreset = ChargerPreset.DEFAULT): ChargerEstimate? =
+        estimates.firstOrNull { it.preset == preset }
+}
 
 data class VehicleLocalStats(
     val latestFullRangeKm: Int?,
@@ -51,23 +74,27 @@ object SpringChargeCalculator {
 
             listOf(
                 ChargerEstimate(
-                    label = "230 V zásuvka (10 A)",
-                    powerKw = 2.3,
-                    estimatedMinutes = ((acGridKwh / 2.3) * 60.0).roundToInt().coerceAtLeast(1)
+                    preset = ChargerPreset.WALLBOX_16A,
+                    label = ChargerPreset.WALLBOX_16A.label,
+                    powerKw = ChargerPreset.WALLBOX_16A.powerKw,
+                    estimatedMinutes = ((acGridKwh / ChargerPreset.WALLBOX_16A.powerKw) * 60.0).roundToInt().coerceAtLeast(1)
                 ),
                 ChargerEstimate(
-                    label = "Zásuvka / Wallbox (16 A)",
-                    powerKw = 3.7,
-                    estimatedMinutes = ((acGridKwh / 3.7) * 60.0).roundToInt().coerceAtLeast(1)
+                    preset = ChargerPreset.AC_10A,
+                    label = ChargerPreset.AC_10A.label,
+                    powerKw = ChargerPreset.AC_10A.powerKw,
+                    estimatedMinutes = ((acGridKwh / ChargerPreset.AC_10A.powerKw) * 60.0).roundToInt().coerceAtLeast(1)
                 ),
                 ChargerEstimate(
-                    label = "Wallbox max AC (32 A)",
-                    powerKw = 6.6,
-                    estimatedMinutes = ((acGridKwh / 6.6) * 60.0).roundToInt().coerceAtLeast(1)
+                    preset = ChargerPreset.WALLBOX_32A,
+                    label = ChargerPreset.WALLBOX_32A.label,
+                    powerKw = ChargerPreset.WALLBOX_32A.powerKw,
+                    estimatedMinutes = ((acGridKwh / ChargerPreset.WALLBOX_32A.powerKw) * 60.0).roundToInt().coerceAtLeast(1)
                 ),
                 ChargerEstimate(
-                    label = "DC rychlonabíječka (30 kW)",
-                    powerKw = 30.0,
+                    preset = ChargerPreset.DC_30KW,
+                    label = ChargerPreset.DC_30KW.label,
+                    powerKw = ChargerPreset.DC_30KW.powerKw,
                     estimatedMinutes = ((dcGridKwh / dcEffectivePowerKw) * 60.0).roundToInt().coerceAtLeast(1)
                 )
             )
@@ -79,6 +106,21 @@ object SpringChargeCalculator {
             neededBatteryKwh = neededBatteryKwh,
             estimates = estimates
         )
+    }
+
+    fun formatEstimatedFinishClock(
+        estimatedMinutes: Int,
+        nowEpochMs: Long = System.currentTimeMillis(),
+        zoneId: java.time.ZoneId = java.time.ZoneId.systemDefault()
+    ): String {
+        val nowZoned = java.time.Instant.ofEpochMilli(nowEpochMs).atZone(zoneId)
+        val finishZoned = nowZoned.plusMinutes(estimatedMinutes.toLong())
+        val timeText = finishZoned.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
+        return if (finishZoned.toLocalDate() != nowZoned.toLocalDate()) {
+            "zítra $timeText"
+        } else {
+            timeText
+        }
     }
 
     /**
