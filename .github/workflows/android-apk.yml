@@ -7,6 +7,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -33,9 +36,34 @@ jobs:
       - name: Build Debug APK
         run: ./gradlew assembleDebug
 
-      - name: Upload Debug APK
+      - name: Extract app version and stage named APK
+        id: version
+        run: |
+          VERSION_NAME=$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          APK_FILE="SpringControl-v${VERSION_NAME}.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "${APK_FILE}"
+          echo "apk_file=${APK_FILE}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: SpringControl-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ steps.version.outputs.apk_file }}
           retention-days: 30
+
+      - name: Publish direct APK to GitHub Release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: v${{ steps.version.outputs.version_name }}
+          APK_FILE: ${{ steps.version.outputs.apk_file }}
+        run: |
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${APK_FILE}" --clobber
+          else
+            gh release create "${TAG}" "${APK_FILE}" \
+              --title "Spring Control ${TAG}" \
+              --notes "Automaticky sestavené instalovatelné APK (${APK_FILE}). Stáhněte soubor přímo do telefonu bez rozbalování ZIP archivu." \
+              --latest
+          fi

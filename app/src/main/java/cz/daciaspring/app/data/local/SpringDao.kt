@@ -60,4 +60,34 @@ interface SpringDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSnapshot(snapshot: VehicleSnapshotEntity)
+
+    // Local telemetry history (0 extra API calls)
+    @Query("SELECT * FROM vehicle_history WHERE vin = :vin ORDER BY recordedAtEpochMs ASC")
+    fun observeHistory(vin: String): Flow<List<VehicleHistoryPointEntity>>
+
+    @Query("SELECT * FROM vehicle_history WHERE vin = :vin ORDER BY recordedAtEpochMs DESC LIMIT 1")
+    suspend fun getLatestHistoryPoint(vin: String): VehicleHistoryPointEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertHistoryPoint(point: VehicleHistoryPointEntity)
+
+    @Query("DELETE FROM vehicle_history WHERE recordedAtEpochMs < :olderThanEpochMs")
+    suspend fun pruneHistoryOlderThan(olderThanEpochMs: Long)
+
+    // One-click charging schedule profiles
+    @Query("SELECT * FROM schedule_profiles ORDER BY createdAtEpochMs ASC")
+    fun observeScheduleProfiles(): Flow<List<ScheduleProfileEntity>>
+
+    @Query("SELECT COUNT(*) FROM schedule_profiles")
+    suspend fun countScheduleProfiles(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertScheduleProfile(profile: ScheduleProfileEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertScheduleProfiles(profiles: List<ScheduleProfileEntity>)
+
+    @Query("DELETE FROM schedule_profiles WHERE id = :id")
+    suspend fun deleteScheduleProfile(id: String)
 }
+

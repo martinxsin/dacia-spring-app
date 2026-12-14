@@ -106,3 +106,39 @@ data class VehicleWithSnapshot(
     )
     val account: AccountEntity?
 )
+
+@Entity(
+    tableName = "vehicle_history",
+    foreignKeys = [
+        ForeignKey(
+            entity = VehicleEntity::class,
+            parentColumns = ["vin"],
+            childColumns = ["vin"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["vin", "recordedAtEpochMs"])]
+)
+data class VehicleHistoryPointEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val vin: String,
+    val recordedAtEpochMs: Long,
+    val batteryLevel: Int?,
+    val batteryAutonomyKm: Int?,
+    val totalMileageKm: Double?,
+    val estimatedFullRangeKm: Int?
+)
+
+@Entity(tableName = "schedule_profiles")
+data class ScheduleProfileEntity(
+    @PrimaryKey
+    val id: String,
+    val name: String,
+    val chargeModeRq: String,
+    val chargeTimeStart: String,
+    val chargeDuration: Int,
+    val programsJson: String,
+    val createdAtEpochMs: Long = System.currentTimeMillis()
+)
+

@@ -95,6 +95,8 @@ import cz.daciaspring.app.data.local.VehicleWithSnapshot
 import cz.daciaspring.app.ui.theme.ChargingGreen
 import cz.daciaspring.app.ui.theme.WarningAmber
 import cz.daciaspring.app.util.Formatters
+import cz.daciaspring.app.util.SpringChargeCalculator
+import androidx.compose.material.icons.filled.ShowChart
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -104,6 +106,7 @@ fun DashboardScreen(
     viewModel: DashboardViewModel,
     onOpenAccounts: (addImmediately: Boolean) -> Unit,
     onOpenSchedules: (vin: String) -> Unit,
+    onOpenStats: (vin: String) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenDiagnostics: () -> Unit
 ) {
@@ -299,6 +302,13 @@ fun DashboardScreen(
                 BatteryHeroCard(
                     modelCode = selected.vehicle.modelCode,
                     snapshot = selected.snapshot,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+
+                // Local Spring 26.8 kWh charging estimate & 100% range card (0 API calls)
+                ChargingCalculatorPreviewCard(
+                    snapshot = selected.snapshot,
+                    onOpenStats = { onOpenStats(selected.vehicle.vin) },
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
 
@@ -1233,9 +1243,87 @@ private fun ChargingSchedulesSummaryCard(
             ) {
                 Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Nastavit časy nabíjení")
+                Text("Nastavit časy a profily nabíjení")
             }
         }
     }
 }
+
+@Composable
+private fun ChargingCalculatorPreviewCard(
+    snapshot: VehicleSnapshotEntity?,
+    onOpenStats: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val soc = snapshot?.batteryLevel
+    val target = (snapshot?.socTarget ?: 80).let { t ->
+        if (soc != null && soc >= t) 100 else t
+    }
+    val fullRange = SpringChargeCalculator.estimateFullRangeKm(soc, snapshot?.batteryAutonomyKm)
+    val calc = if (soc != null && soc < target) SpringChargeCalculator.calculate(soc, target) else null
+    val czLocale = Locale("cs", "CZ")
+
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Default.ShowChart, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Odhad nabíjení & dojezdu",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                if (fullRange != null) {
+                    Text(
+                        text = "100 % ≈ $fullRange km",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            if (calc != null && calc.estimates.isNotEmpty()) {
+                val est230 = calc.estimates.firstOrNull { it.powerKw == 2.3 }
+                val est66 = calc.estimates.firstOrNull { it.powerKw == 6.6 }
+                Text(
+                    text = buildString {
+                        append("${calc.currentSoc} % → ${calc.targetSoc} % (${String.format(czLocale, "%.1f kWh", calc.neededBatteryKwh)}): ")
+                        est230?.let {
+                            append("230 V ~${Formatters.formatRemainingMinutes(it.estimatedMinutes) ?: "${it.estimatedMinutes} min"}")
+                        }
+                        est66?.let {
+                            append(" · 6,6 kW ~${Formatters.formatRemainingMinutes(it.estimatedMinutes) ?: "${it.estimatedMinutes} min"}")
+                        }
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                Text(
+                    text = "Lokální kalkulačka pro Spring (26,8 kWh) a graf vývoje dojezdu bez dalších dotazů na server.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            FilledTonalButton(
+                onClick = onOpenStats,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.ShowChart, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Kalkulačka & grafy")
+            }
+        }
+    }
+}
+
 

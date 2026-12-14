@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Thermostat
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -41,6 +43,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -65,6 +68,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import cz.daciaspring.app.data.api.dto.EvProgramDto
 import cz.daciaspring.app.data.api.dto.EvProgramType
+import cz.daciaspring.app.data.local.ScheduleProfileEntity
 import cz.daciaspring.app.util.Formatters
 import java.util.Locale
 
@@ -79,6 +83,8 @@ fun ChargingSchedulesScreen(
 
     var showWindowTimePicker by remember { mutableStateOf(false) }
     var editingProgramIndex by remember { mutableStateOf<Int?>(null) } // null = closed, -1 = new, >=0 = edit existing
+    var selectedProfileForAction by remember { mutableStateOf<ScheduleProfileEntity?>(null) }
+    var showSaveProfileDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.snackbarMessage) {
         state.snackbarMessage?.let {
@@ -221,6 +227,62 @@ fun ChargingSchedulesScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onErrorContainer
                         )
+                    }
+                }
+            }
+
+            // Card 0: One-click schedule profiles
+            item(key = "quick_profiles") {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Bookmark, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Rychlé profily (1 klepnutí)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Klepnutím na profil přepnete celou sadu časů",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            state.profiles.forEach { profile ->
+                                AssistChip(
+                                    onClick = { selectedProfileForAction = profile },
+                                    enabled = !state.isSaving,
+                                    label = { Text(profile.name) }
+                                )
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = { showSaveProfileDialog = true },
+                            enabled = !state.isSaving,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Uložit aktuální časy jako profil")
+                        }
                     }
                 }
             }
@@ -471,6 +533,97 @@ fun ChargingSchedulesScreen(
                     viewModel.updateProgram(idx, updatedProgram)
                 }
                 editingProgramIndex = null
+            }
+        )
+    }
+
+    selectedProfileForAction?.let { profile ->
+        val modeLabel = if (profile.chargeModeRq.equals("SCHEDULED", ignoreCase = true)) "Plánované" else "Okamžité"
+        AlertDialog(
+            onDismissRequest = { selectedProfileForAction = null },
+            title = { Text(profile.name) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Režim: $modeLabel · okno od ${profile.chargeTimeStart} (${Formatters.formatRemainingMinutes(profile.chargeDuration) ?: "${profile.chargeDuration} min"})",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = {
+                            viewModel.applyProfile(profile, saveImmediately = true)
+                            selectedProfileForAction = null
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Použít a hned uložit do vozu")
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            viewModel.applyProfile(profile, saveImmediately = false)
+                            selectedProfileForAction = null
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Jen načíst k úpravě")
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            viewModel.deleteProfile(profile)
+                            selectedProfileForAction = null
+                        }
+                    ) {
+                        Text("Smazat", color = MaterialTheme.colorScheme.error)
+                    }
+                    TextButton(onClick = { selectedProfileForAction = null }) {
+                        Text("Zavřít")
+                    }
+                }
+            }
+        )
+    }
+
+    if (showSaveProfileDialog) {
+        var profileNameDraft by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showSaveProfileDialog = false },
+            title = { Text("Uložit jako profil") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Aktuální režim, časové okno a všech ${settings.programs.size} programů se uloží lokálně pro přepnutí jedním klepnutím.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = profileNameDraft,
+                        onValueChange = { profileNameDraft = it },
+                        label = { Text("Název profilu (např. Zima práce)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.saveCurrentAsProfile(profileNameDraft)
+                        showSaveProfileDialog = false
+                    },
+                    enabled = profileNameDraft.trim().isNotEmpty()
+                ) {
+                    Text("Uložit")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSaveProfileDialog = false }) {
+                    Text("Zrušit")
+                }
             }
         )
     }

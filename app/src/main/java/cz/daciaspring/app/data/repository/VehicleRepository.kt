@@ -11,18 +11,27 @@ import cz.daciaspring.app.data.api.LogCategory
 import cz.daciaspring.app.data.api.NetworkException
 import cz.daciaspring.app.data.api.RateLimitGuard
 import cz.daciaspring.app.data.api.SpringApiException
+import cz.daciaspring.app.data.api.dto.EvProgramDto
+import cz.daciaspring.app.data.api.dto.EvProgramType
 import cz.daciaspring.app.data.api.dto.EvSettingsDto
+import cz.daciaspring.app.data.local.ScheduleProfileEntity
 import cz.daciaspring.app.data.local.SpringDao
 import cz.daciaspring.app.data.local.VehicleEntity
+import cz.daciaspring.app.data.local.VehicleHistoryPointEntity
 import cz.daciaspring.app.data.local.VehicleSnapshotEntity
 import cz.daciaspring.app.data.local.VehicleWithSnapshot
+import cz.daciaspring.app.util.SpringChargeCalculator
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 
 data class RefreshOutcome(
     val succeeded: Boolean,
@@ -90,6 +99,9 @@ class VehicleRepository(
                 lastRefreshErrorIsNetwork = false
             )
             dao.upsertSnapshot(merged)
+            if (battery != null) {
+                recordHistorySnapshotIfChanged(merged)
+            }
             onSnapshotUpdated(vin)
             RefreshOutcome(succeeded = battery != null)
         } catch (e: AuthExpiredException) {
@@ -270,6 +282,9 @@ class VehicleRepository(
             lastRefreshErrorIsNetwork = isNetworkErr
         )
         dao.upsertSnapshot(merged)
+        if (anySuccess) {
+            recordHistorySnapshotIfChanged(merged)
+        }
         onSnapshotUpdated(vehicle.vin)
 
         RefreshOutcome(
@@ -277,6 +292,152 @@ class VehicleRepository(
             errorMessage = errorMsg,
             isNetworkError = isNetworkErr
         )
+    }
+
+    fun observeHistory(vin: String): Flow<List<VehicleHistoryPointEntity>> = dao.observeHistory(vin)
+
+    fun observeScheduleProfiles(): Flow<List<ScheduleProfileEntity>> = dao.observeScheduleProfiles()
+
+    suspend fun ensureDefaultScheduleProfiles() {
+        if (dao.countScheduleProfiles() > 0) return
+        val now = System.currentTimeMillis()
+        val winterPrograms = listOf(
+            EvProgramDto(
+                programActivationStatus = true,
+                programType = EvProgramType.CHARGE_AND_PRECONDITIONING.wireValue,
+                programDepartureTime = "06:45",
+                programActivationMonday = true,
+                programActivationTuesday = true,
+                programActivationWednesday = true,
+                programActivationThursday = true,
+                programActivationFriday = true,
+                programActivationSaturday = false,
+                programActivationSunday = false
+            ),
+            EvProgramDto(
+                programActivationStatus = true,
+                programType = EvProgramType.CHARGE_AND_PRECONDITIONING.wireValue,
+                programDepartureTime = "09:00",
+                programActivationMonday = false,
+                programActivationTuesday = false,
+                programActivationWednesday = false,
+                programActivationThursday = false,
+                programActivationFriday = false,
+                programActivationSaturday = true,
+                programActivationSunday = true
+            )
+        )
+        val summerPrograms = listOf(
+            EvProgramDto(
+                programActivationStatus = true,
+                programType = EvProgramType.CHARGE.wireValue,
+                programDepartureTime = "07:00",
+                programActivationMonday = true,
+                programActivationTuesday = true,
+                programActivationWednesday = true,
+                programActivationThursday = true,
+                programActivationFriday = true,
+                programActivationSaturday = true,
+                programActivationSunday = true
+            )
+        )
+        val defaults = listOf(
+            ScheduleProfileEntity(
+                id = "preset_winter_hdo",
+                name = "Zima – HDO + předehřev",
+                chargeModeRq = "SCHEDULED",
+                chargeTimeStart = "22:00",
+                chargeDuration = 480,
+                programsJson = profileJson.encodeToString(winterPrograms),
+                createdAtEpochMs = now
+            ),
+            ScheduleProfileEntity(
+                id = "preset_summer_night",
+                name = "Léto – noční nabíjení",
+                chargeModeRq = "SCHEDULED",
+                chargeTimeStart = "22:00",
+                chargeDuration = 480,
+                programsJson = profileJson.encodeToString(summerPrograms),
+                createdAtEpochMs = now + 1L
+            ),
+            ScheduleProfileEntity(
+                id = "preset_immediate",
+                name = "Ihned bez plánů",
+                chargeModeRq = "ALWAYS",
+                chargeTimeStart = "00:00",
+                chargeDuration = 480,
+                programsJson = profileJson.encodeToString(emptyList<EvProgramDto>()),
+                createdAtEpochMs = now + 2L
+            )
+        )
+        dao.insertScheduleProfiles(defaults)
+    }
+
+    suspend fun saveScheduleProfile(name: String, settings: EvSettingsDto) {
+        val cleanName = name.trim().ifEmpty { "Můj profil" }
+        val entity = ScheduleProfileEntity(
+            id = UUID.randomUUID().toString(),
+            name = cleanName,
+            chargeModeRq = settings.chargeModeRq,
+            chargeTimeStart = settings.chargeTimeStart,
+            chargeDuration = settings.chargeDuration,
+            programsJson = profileJson.encodeToString(settings.programs),
+            createdAtEpochMs = System.currentTimeMillis()
+        )
+        dao.upsertScheduleProfile(entity)
+    }
+
+    suspend fun deleteScheduleProfile(id: String) {
+        dao.deleteScheduleProfile(id)
+    }
+
+    fun decodeProfileToEvSettings(profile: ScheduleProfileEntity, base: EvSettingsDto): EvSettingsDto {
+        val programs = runCatching {
+            profileJson.decodeFromString<List<EvProgramDto>>(profile.programsJson)
+        }.getOrDefault(emptyList())
+        return base.copy(
+            chargeModeRq = profile.chargeModeRq,
+            chargeTimeStart = profile.chargeTimeStart,
+            chargeDuration = profile.chargeDuration,
+            programs = programs
+        )
+    }
+
+    private suspend fun recordHistorySnapshotIfChanged(snapshot: VehicleSnapshotEntity) {
+        val hasUsefulData = snapshot.batteryLevel != null || snapshot.totalMileageKm != null
+        if (!hasUsefulData) return
+        val nowMs = System.currentTimeMillis()
+        val latest = dao.getLatestHistoryPoint(snapshot.vin)
+        val shouldInsert = if (latest == null) {
+            true
+        } else {
+            val socChanged = snapshot.batteryLevel != null && snapshot.batteryLevel != latest.batteryLevel
+            val autonomyChanged = snapshot.batteryAutonomyKm != null &&
+                latest.batteryAutonomyKm != null &&
+                abs(snapshot.batteryAutonomyKm - latest.batteryAutonomyKm) >= 3
+            val mileageChanged = snapshot.totalMileageKm != null &&
+                latest.totalMileageKm != null &&
+                abs(snapshot.totalMileageKm - latest.totalMileageKm) >= 1.0
+            val ageMs = nowMs - latest.recordedAtEpochMs
+            socChanged || autonomyChanged || mileageChanged || ageMs >= HISTORY_HEARTBEAT_MS
+        }
+        if (shouldInsert) {
+            val fullRange = SpringChargeCalculator.estimateFullRangeKm(
+                snapshot.batteryLevel,
+                snapshot.batteryAutonomyKm
+            )
+            dao.insertHistoryPoint(
+                VehicleHistoryPointEntity(
+                    vin = snapshot.vin,
+                    recordedAtEpochMs = nowMs,
+                    batteryLevel = snapshot.batteryLevel,
+                    batteryAutonomyKm = snapshot.batteryAutonomyKm,
+                    totalMileageKm = snapshot.totalMileageKm,
+                    estimatedFullRangeKm = fullRange
+                )
+            )
+            dao.pruneHistoryOlderThan(nowMs - HISTORY_RETENTION_MS)
+        }
     }
 
     fun parseEvSettingsOrNull(rawJson: String?): EvSettingsDto? {
@@ -559,5 +720,8 @@ class VehicleRepository(
 
     companion object {
         private const val FULL_DETAILS_TTL_MS = 30 * 60_000L
+        private const val HISTORY_HEARTBEAT_MS = 6L * 3_600_000L
+        private const val HISTORY_RETENTION_MS = 180L * 24 * 3_600_000L
+        private val profileJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     }
 }
