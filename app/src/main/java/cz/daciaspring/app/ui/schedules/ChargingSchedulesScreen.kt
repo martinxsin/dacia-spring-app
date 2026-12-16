@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Thermostat
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -70,6 +72,7 @@ import cz.daciaspring.app.data.api.dto.EvProgramDto
 import cz.daciaspring.app.data.api.dto.EvProgramType
 import cz.daciaspring.app.data.local.ScheduleProfileEntity
 import cz.daciaspring.app.util.Formatters
+import cz.daciaspring.app.util.SpringChargeCalculator
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -82,6 +85,8 @@ fun ChargingSchedulesScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     var showWindowTimePicker by remember { mutableStateOf(false) }
+    var showTargetFinishTimePicker by remember { mutableStateOf(false) }
+    var overrideTargetSoc by remember { mutableStateOf<Int?>(null) }
     var editingProgramIndex by remember { mutableStateOf<Int?>(null) } // null = closed, -1 = new, >=0 = edit existing
     var selectedProfileForAction by remember { mutableStateOf<ScheduleProfileEntity?>(null) }
     var showSaveProfileDialog by remember { mutableStateOf(false) }
@@ -287,8 +292,247 @@ fun ChargingSchedulesScreen(
                 }
             }
 
+            // Card 0.5: Smart backward calculation from target finish time (default +40 min reserve)
+            item(key = "target_finish_calculator") {
+                val (targetH, targetM) = parseHhMm(state.targetFinishTimeHhMm, 7, 0)
+                val effectiveTargetSoc = overrideTargetSoc ?: state.vehicleSocTarget ?: 80
+                val currentSoc = state.currentBatteryLevel
+                val czLocale = Locale("cs", "CZ")
+                val plan = currentSoc?.let { soc ->
+                    SpringChargeCalculator.planForTargetFinishTime(
+                        currentSoc = soc,
+                        targetSoc = effectiveTargetSoc,
+                        targetFinishHour = targetH,
+                        targetFinishMinute = targetM,
+                        chargerPreset = state.defaultChargerPreset,
+                        reserveMinutes = state.targetFinishReserveMinutes
+                    )
+                }
+
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Bolt, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Nabít do cílového času",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Dopočítá začátek podle stavu baterie (${state.defaultChargerPreset.shortLabel} + ${state.targetFinishReserveMinutes} min rezerva)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        // Target finish time row
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Cílový čas (dokdy nabít)", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    text = "Např. čas ranního odjezdu",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            FilledTonalButton(onClick = { showTargetFinishTimePicker = true }) {
+                                Text(
+                                    text = state.targetFinishTimeHhMm,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        // Quick target clock presets
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("06:00", "06:30", "07:00", "08:00").forEach { presetTime ->
+                                FilterChip(
+                                    selected = state.targetFinishTimeHhMm == presetTime,
+                                    onClick = { viewModel.setTargetFinishTime(presetTime) },
+                                    label = { Text(presetTime) }
+                                )
+                            }
+                        }
+
+                        // Target SoC for calculation & reserve selector
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val autoLimit = state.vehicleSocTarget ?: 80
+                            FilterChip(
+                                selected = overrideTargetSoc == null,
+                                onClick = { overrideTargetSoc = null },
+                                label = { Text("Limit vozu ($autoLimit %)") }
+                            )
+                            listOf(80, 90, 100).filter { it != autoLimit }.forEach { pct ->
+                                FilterChip(
+                                    selected = overrideTargetSoc == pct,
+                                    onClick = { overrideTargetSoc = pct },
+                                    label = { Text("Cíl $pct %") }
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Časová rezerva",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(20, 40, 60).forEach { mins ->
+                                    FilterChip(
+                                        selected = state.targetFinishReserveMinutes == mins,
+                                        onClick = { viewModel.setTargetFinishReserveMinutes(mins) },
+                                        label = { Text("+$mins min") }
+                                    )
+                                }
+                            }
+                        }
+
+                        // Live calculation preview
+                        Surface(
+                            color = when {
+                                plan?.startsImmediatelyWarning == true -> MaterialTheme.colorScheme.errorContainer
+                                else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                            },
+                            shape = MaterialTheme.shapes.medium,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                when {
+                                    plan == null -> {
+                                        Text(
+                                            text = "Stav baterie zatím není načtený — obnovte nejprve data vozu na hlavní obrazovce.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+
+                                    plan.alreadyAtTarget -> {
+                                        Text(
+                                            text = "Baterie už má ${plan.currentSoc} % (cíl ${plan.targetSoc} %) — není potřeba nabíjet.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                    }
+
+                                    else -> {
+                                        val chargeDur = Formatters.formatRemainingMinutes(plan.chargingMinutes)
+                                            ?: "${plan.chargingMinutes} min"
+                                        val totalDur = Formatters.formatRemainingMinutes(plan.totalWindowMinutes)
+                                            ?: "${plan.totalWindowMinutes} min"
+                                        val textColor = if (plan.startsImmediatelyWarning) {
+                                            MaterialTheme.colorScheme.onErrorContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        }
+                                        Text(
+                                            text = "${plan.currentSoc} % → ${plan.targetSoc} % (${String.format(czLocale, "%.1f kWh", plan.neededBatteryKwh)}) · ${plan.chargerPreset.label}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = textColor.copy(alpha = 0.85f)
+                                        )
+                                        Text(
+                                            text = "Nabíjení ~$chargeDur + ${plan.reserveMinutes} min rezerva → okno $totalDur",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = textColor
+                                        )
+                                        Text(
+                                            text = "Okno nabíjení: ${plan.recommendedStartHhMm} → ${plan.windowEndHhMm}",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = textColor
+                                        )
+                                        if (plan.startsImmediatelyWarning) {
+                                            val shortStr = Formatters.formatRemainingMinutes(plan.shortfallMinutes)
+                                                ?: "${plan.shortfallMinutes} min"
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(
+                                                    Icons.Default.Warning,
+                                                    contentDescription = null,
+                                                    tint = textColor,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(
+                                                    text = "Do ${plan.targetFinishHhMm} už chybí ~$shortStr — nabíjení začne hned od ${plan.recommendedStartHhMm}.",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = textColor
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (plan != null && !plan.alreadyAtTarget) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        viewModel.applyTargetFinishWindow(
+                                            startHhMm = plan.recommendedStartHhMm,
+                                            durationMinutes = plan.totalWindowMinutes,
+                                            windowEndHhMm = plan.windowEndHhMm,
+                                            saveImmediately = false
+                                        )
+                                    },
+                                    enabled = !state.isSaving,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Vyplnit okno")
+                                }
+                                Button(
+                                    onClick = {
+                                        viewModel.applyTargetFinishWindow(
+                                            startHhMm = plan.recommendedStartHhMm,
+                                            durationMinutes = plan.totalWindowMinutes,
+                                            windowEndHhMm = plan.windowEndHhMm,
+                                            saveImmediately = true
+                                        )
+                                    },
+                                    enabled = !state.isSaving,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Nastavit a uložit")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Card 1: Mode & Base Charging Window (low-tariff / off-peak window)
             item(key = "mode_and_window") {
+                val computedWindowEnd = SpringChargeCalculator.formatWindowEndHhMm(
+                    settings.chargeTimeStart,
+                    settings.chargeDuration
+                )
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -297,11 +541,25 @@ fun ChargingSchedulesScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Text(
-                            text = "Režim a časové okno nabíjení",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Režim a časové okno nabíjení",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            if (computedWindowEnd != null) {
+                                Text(
+                                    text = "${settings.chargeTimeStart} → $computedWindowEnd",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -332,7 +590,11 @@ fun ChargingSchedulesScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Začátek okna nabíjení", style = MaterialTheme.typography.bodyMedium)
                                 Text(
-                                    text = "Např. začátek nízkého tarifu (HDO)",
+                                    text = if (computedWindowEnd != null) {
+                                        "Auto může nabíjet od ${settings.chargeTimeStart} do $computedWindowEnd"
+                                    } else {
+                                        "Např. začátek nízkého tarifu (HDO)"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -512,6 +774,20 @@ fun ChargingSchedulesScreen(
             onConfirm = { h, m ->
                 viewModel.setChargeTimeStart(formatHhMm(h, m))
                 showWindowTimePicker = false
+            }
+        )
+    }
+
+    if (showTargetFinishTimePicker) {
+        val (initH, initM) = parseHhMm(state.targetFinishTimeHhMm, 7, 0)
+        TimePickerDialogWrapper(
+            title = "Cílový čas nabití",
+            initialHour = initH,
+            initialMinute = initM,
+            onDismiss = { showTargetFinishTimePicker = false },
+            onConfirm = { h, m ->
+                viewModel.setTargetFinishTime(formatHhMm(h, m))
+                showTargetFinishTimePicker = false
             }
         )
     }

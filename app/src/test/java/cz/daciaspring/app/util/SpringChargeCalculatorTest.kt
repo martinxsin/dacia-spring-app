@@ -80,4 +80,75 @@ class SpringChargeCalculatorTest {
         assertEquals(340.0, stats.kmLast30Days ?: 0.0, 0.01)
         assertEquals(3, stats.sampleCount)
     }
+
+    @Test
+    fun `planForTargetFinishTime calculates backward start time with 40 min reserve on Wallbox 16 A`() {
+        val zone = java.time.ZoneId.of("Europe/Prague")
+        // 20:00 local time, want finished by 06:30 next morning
+        val nowMs = java.time.ZonedDateTime.of(2026, 12, 16, 20, 0, 0, 0, zone).toInstant().toEpochMilli()
+
+        val plan = SpringChargeCalculator.planForTargetFinishTime(
+            currentSoc = 30,
+            targetSoc = 80,
+            targetFinishHour = 6,
+            targetFinishMinute = 30,
+            chargerPreset = ChargerPreset.WALLBOX_16A,
+            reserveMinutes = 40,
+            nowEpochMs = nowMs,
+            zoneId = zone
+        )
+
+        assertEquals(false, plan.alreadyAtTarget)
+        assertEquals(false, plan.startsImmediatelyWarning)
+        assertEquals(40, plan.reserveMinutes)
+        // 30 -> 80% on 3.7 kW is ~241 min + 40 min reserve = 281 -> rounded up to 285 min (4h 45m)
+        assertEquals(285, plan.totalWindowMinutes)
+        // 06:30 - 4h 45m = 01:45
+        assertEquals("01:45", plan.recommendedStartHhMm)
+        assertEquals("06:30", plan.windowEndHhMm)
+        assertEquals("06:30", SpringChargeCalculator.formatWindowEndHhMm(plan.recommendedStartHhMm, plan.totalWindowMinutes))
+    }
+
+    @Test
+    fun `planForTargetFinishTime flags shortfall when already too late for target time`() {
+        val zone = java.time.ZoneId.of("Europe/Prague")
+        // 04:00 local time, want finished by 06:30 (only 150 min left, needs 285 min)
+        val nowMs = java.time.ZonedDateTime.of(2026, 12, 16, 4, 0, 0, 0, zone).toInstant().toEpochMilli()
+
+        val plan = SpringChargeCalculator.planForTargetFinishTime(
+            currentSoc = 30,
+            targetSoc = 80,
+            targetFinishHour = 6,
+            targetFinishMinute = 30,
+            chargerPreset = ChargerPreset.WALLBOX_16A,
+            reserveMinutes = 40,
+            nowEpochMs = nowMs,
+            zoneId = zone
+        )
+
+        assertEquals(false, plan.alreadyAtTarget)
+        assertEquals(true, plan.startsImmediatelyWarning)
+        assertTrue(plan.shortfallMinutes in 130..140)
+        assertEquals("04:00", plan.recommendedStartHhMm)
+        assertEquals("08:45", plan.windowEndHhMm)
+    }
+
+    @Test
+    fun `planForTargetFinishTime handles battery already at target`() {
+        val plan = SpringChargeCalculator.planForTargetFinishTime(
+            currentSoc = 85,
+            targetSoc = 80,
+            targetFinishHour = 7,
+            targetFinishMinute = 0
+        )
+        assertEquals(true, plan.alreadyAtTarget)
+        assertEquals(0, plan.totalWindowMinutes)
+    }
+
+    @Test
+    fun `formatWindowEndHhMm handles overnight wraparound`() {
+        assertEquals("06:00", SpringChargeCalculator.formatWindowEndHhMm("22:00", 480))
+        assertEquals("06:30", SpringChargeCalculator.formatWindowEndHhMm("02:10", 260))
+        assertNull(SpringChargeCalculator.formatWindowEndHhMm("22:00", 0))
+    }
 }

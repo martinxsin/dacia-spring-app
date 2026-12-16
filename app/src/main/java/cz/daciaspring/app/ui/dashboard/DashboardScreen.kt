@@ -1207,8 +1207,13 @@ private fun ChargingSchedulesSummaryCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             } else {
+                val endHhMm = SpringChargeCalculator.formatWindowEndHhMm(evSettings.chargeTimeStart, evSettings.chargeDuration)
                 val windowText = buildString {
-                    append("Okno: od ${evSettings.chargeTimeStart}")
+                    if (endHhMm != null) {
+                        append("Okno: ${evSettings.chargeTimeStart} → $endHhMm")
+                    } else {
+                        append("Okno: od ${evSettings.chargeTimeStart}")
+                    }
                     if (evSettings.chargeDuration in 1..1440) {
                         Formatters.formatRemainingMinutes(evSettings.chargeDuration)?.let { append(" ($it)") }
                     }

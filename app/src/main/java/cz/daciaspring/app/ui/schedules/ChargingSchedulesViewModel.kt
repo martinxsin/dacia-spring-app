@@ -9,6 +9,8 @@ import cz.daciaspring.app.data.api.SpringApiException
 import cz.daciaspring.app.data.api.dto.EvProgramDto
 import cz.daciaspring.app.data.api.dto.EvSettingsDto
 import cz.daciaspring.app.data.local.ScheduleProfileEntity
+import cz.daciaspring.app.util.ChargerPreset
+import cz.daciaspring.app.util.SpringChargeCalculator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,6 +25,11 @@ data class ChargingSchedulesUiState(
     val vin: String = "",
     val vehicleName: String = "",
     val supportsHvacTargetTemperature: Boolean = false,
+    val currentBatteryLevel: Int? = null,
+    val vehicleSocTarget: Int? = null,
+    val defaultChargerPreset: ChargerPreset = ChargerPreset.DEFAULT,
+    val targetFinishTimeHhMm: String = "07:00",
+    val targetFinishReserveMinutes: Int = SpringChargeCalculator.DEFAULT_TARGET_RESERVE_MINUTES,
     val settings: EvSettingsDto = EvSettingsDto(),
     val profiles: List<ScheduleProfileEntity> = emptyList(),
     val isLoading: Boolean = false,
@@ -43,9 +50,15 @@ class ChargingSchedulesViewModel(
 
     val uiState: StateFlow<ChargingSchedulesUiState> = combine(
         _local,
-        container.vehicleRepository.observeScheduleProfiles()
-    ) { local, profiles ->
-        local.copy(profiles = profiles)
+        container.vehicleRepository.observeScheduleProfiles(),
+        container.settingsStore.settingsFlow
+    ) { local, profiles, appSettings ->
+        local.copy(
+            profiles = profiles,
+            defaultChargerPreset = appSettings.defaultChargerPreset,
+            targetFinishTimeHhMm = appSettings.targetFinishTimeHhMm,
+            targetFinishReserveMinutes = appSettings.targetFinishReserveMinutes
+        )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -66,6 +79,8 @@ class ChargingSchedulesViewModel(
                 it.copy(
                     vehicleName = vehicle?.vehicle?.effectiveName ?: "Dacia Spring",
                     supportsHvacTargetTemperature = caps.supportsHvacTargetTemperature,
+                    currentBatteryLevel = vehicle?.snapshot?.batteryLevel,
+                    vehicleSocTarget = vehicle?.snapshot?.socTarget,
                     settings = cachedSettings ?: it.settings
                 )
             }
@@ -81,11 +96,20 @@ class ChargingSchedulesViewModel(
             _local.update { it.copy(isLoading = true, errorMessage = null) }
             try {
                 val fresh = container.vehicleRepository.refreshEvSettings(vin)
+                val vehicle = container.vehicleRepository.getVehicle(vin)
                 _local.update { state ->
+                    val updatedBattery = vehicle?.snapshot?.batteryLevel ?: state.currentBatteryLevel
+                    val updatedTarget = vehicle?.snapshot?.socTarget ?: state.vehicleSocTarget
                     if (!forceOverwrite && state.hasUnsavedChanges) {
-                        state.copy(isLoading = false)
+                        state.copy(
+                            currentBatteryLevel = updatedBattery,
+                            vehicleSocTarget = updatedTarget,
+                            isLoading = false
+                        )
                     } else {
                         state.copy(
+                            currentBatteryLevel = updatedBattery,
+                            vehicleSocTarget = updatedTarget,
                             settings = fresh,
                             isLoading = false,
                             hasUnsavedChanges = false,
@@ -103,6 +127,49 @@ class ChargingSchedulesViewModel(
                     )
                 }
             }
+        }
+    }
+
+    fun setTargetFinishTime(hhMm: String) {
+        viewModelScope.launch {
+            container.settingsStore.setTargetFinishTimeHhMm(hhMm)
+        }
+    }
+
+    fun setTargetFinishReserveMinutes(minutes: Int) {
+        viewModelScope.launch {
+            container.settingsStore.setTargetFinishReserveMinutes(minutes)
+        }
+    }
+
+    fun applyTargetFinishWindow(
+        startHhMm: String,
+        durationMinutes: Int,
+        windowEndHhMm: String,
+        saveImmediately: Boolean
+    ) {
+        val clampedDuration = durationMinutes.coerceIn(15, 1440)
+        _local.update { state ->
+            state.copy(
+                settings = state.settings.copy(
+                    chargeModeRq = "SCHEDULED",
+                    chargeTimeStart = startHhMm,
+                    chargeDuration = clampedDuration
+                ),
+                hasUnsavedChanges = true,
+                errorMessage = null,
+                snackbarMessage = if (saveImmediately) {
+                    null
+                } else {
+                    "Nastaveno okno nabíjení $startHhMm → $windowEndHhMm."
+                }
+            )
+        }
+        if (saveImmediately) {
+            saveToVehicle(
+                initialProgressLabel = "Odesílám okno nabíjení $startHhMm → $windowEndHhMm do vozu…",
+                successMessage = "Okno nabíjení $startHhMm → $windowEndHhMm uloženo do vozu."
+            )
         }
     }
 

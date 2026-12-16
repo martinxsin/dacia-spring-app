@@ -11,6 +11,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import cz.daciaspring.app.data.api.ApiConstants
 import cz.daciaspring.app.data.api.LocaleConfig
 import cz.daciaspring.app.util.ChargerPreset
+import cz.daciaspring.app.util.SpringChargeCalculator
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -30,7 +31,11 @@ data class AppSettings(
     val widgetRefreshMinutes: Int = 60,
     val defaultHvacTempC: Double = 21.0,
     /** Default charger assumed for charging duration estimates (Wallbox 16 A / 3.7 kW by default). */
-    val defaultChargerPresetId: String = ChargerPreset.DEFAULT.id
+    val defaultChargerPresetId: String = ChargerPreset.DEFAULT.id,
+    /** Last chosen target finish time (HH:mm) for smart backward charging schedule calculation. */
+    val targetFinishTimeHhMm: String = "07:00",
+    /** Safety buffer in minutes added when backward-calculating charging start time (40 min default). */
+    val targetFinishReserveMinutes: Int = SpringChargeCalculator.DEFAULT_TARGET_RESERVE_MINUTES
 ) {
     val defaultChargerPreset: ChargerPreset
         get() = ChargerPreset.fromId(defaultChargerPresetId)
@@ -55,7 +60,10 @@ class SettingsStore(private val context: Context) {
             autoRefreshMinutes = prefs[KEY_AUTO_REFRESH_MINUTES] ?: 10,
             widgetRefreshMinutes = prefs[KEY_WIDGET_REFRESH_MINUTES] ?: 60,
             defaultHvacTempC = prefs[KEY_DEFAULT_HVAC_TEMP] ?: 21.0,
-            defaultChargerPresetId = prefs[KEY_DEFAULT_CHARGER_PRESET] ?: ChargerPreset.DEFAULT.id
+            defaultChargerPresetId = prefs[KEY_DEFAULT_CHARGER_PRESET] ?: ChargerPreset.DEFAULT.id,
+            targetFinishTimeHhMm = prefs[KEY_TARGET_FINISH_TIME] ?: "07:00",
+            targetFinishReserveMinutes = prefs[KEY_TARGET_FINISH_RESERVE_MIN]
+                ?: SpringChargeCalculator.DEFAULT_TARGET_RESERVE_MINUTES
         )
     }
 
@@ -95,6 +103,14 @@ class SettingsStore(private val context: Context) {
         context.settingsDataStore.edit { it[KEY_DEFAULT_CHARGER_PRESET] = preset.id }
     }
 
+    suspend fun setTargetFinishTimeHhMm(hhMm: String) {
+        context.settingsDataStore.edit { it[KEY_TARGET_FINISH_TIME] = hhMm }
+    }
+
+    suspend fun setTargetFinishReserveMinutes(minutes: Int) {
+        context.settingsDataStore.edit { it[KEY_TARGET_FINISH_RESERVE_MIN] = minutes.coerceIn(0, 180) }
+    }
+
     companion object {
         private val KEY_LOCALE = stringPreferencesKey("locale")
         private val KEY_KAMEREON_API_KEY = stringPreferencesKey("custom_kamereon_api_key")
@@ -104,5 +120,7 @@ class SettingsStore(private val context: Context) {
         private val KEY_WIDGET_REFRESH_MINUTES = intPreferencesKey("widget_refresh_minutes")
         private val KEY_DEFAULT_HVAC_TEMP = doublePreferencesKey("default_hvac_temp")
         private val KEY_DEFAULT_CHARGER_PRESET = stringPreferencesKey("default_charger_preset")
+        private val KEY_TARGET_FINISH_TIME = stringPreferencesKey("target_finish_time_hhmm")
+        private val KEY_TARGET_FINISH_RESERVE_MIN = intPreferencesKey("target_finish_reserve_min")
     }
 }

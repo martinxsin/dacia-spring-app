@@ -39,6 +39,22 @@ data class ChargingCalculation(
         estimates.firstOrNull { it.preset == preset }
 }
 
+data class TargetFinishPlan(
+    val currentSoc: Int,
+    val targetSoc: Int,
+    val chargerPreset: ChargerPreset,
+    val neededBatteryKwh: Double,
+    val chargingMinutes: Int,
+    val reserveMinutes: Int,
+    val totalWindowMinutes: Int,
+    val recommendedStartHhMm: String,
+    val windowEndHhMm: String,
+    val targetFinishHhMm: String,
+    val alreadyAtTarget: Boolean,
+    val startsImmediatelyWarning: Boolean,
+    val shortfallMinutes: Int
+)
+
 data class VehicleLocalStats(
     val latestFullRangeKm: Int?,
     val avg30dFullRangeKm: Int?,
@@ -55,6 +71,7 @@ data class VehicleLocalStats(
  */
 object SpringChargeCalculator {
     const val USABLE_BATTERY_KWH = 26.8
+    const val DEFAULT_TARGET_RESERVE_MINUTES = 40
     private const val AC_EFFICIENCY = 0.90
     private const val DC_EFFICIENCY = 0.94
 
@@ -106,6 +123,107 @@ object SpringChargeCalculator {
             neededBatteryKwh = neededBatteryKwh,
             estimates = estimates
         )
+    }
+
+    /**
+     * Backward-calculates the charging window start time and duration from a desired finish time,
+     * adding [reserveMinutes] (40 min by default) and rounding up to clean 5-minute increments.
+     */
+    fun planForTargetFinishTime(
+        currentSoc: Int,
+        targetSoc: Int,
+        targetFinishHour: Int,
+        targetFinishMinute: Int,
+        chargerPreset: ChargerPreset = ChargerPreset.DEFAULT,
+        reserveMinutes: Int = DEFAULT_TARGET_RESERVE_MINUTES,
+        nowEpochMs: Long = System.currentTimeMillis(),
+        zoneId: java.time.ZoneId = java.time.ZoneId.systemDefault()
+    ): TargetFinishPlan {
+        val safeCurrent = currentSoc.coerceIn(0, 100)
+        val safeTarget = targetSoc.coerceIn(0, 100)
+        val safeHour = targetFinishHour.coerceIn(0, 23)
+        val safeMinute = targetFinishMinute.coerceIn(0, 59)
+        val safeReserve = reserveMinutes.coerceIn(0, 180)
+        val hhMmFmt = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
+        val targetFinishHhMm = String.format(java.util.Locale.US, "%02d:%02d", safeHour, safeMinute)
+
+        if (safeCurrent >= safeTarget) {
+            return TargetFinishPlan(
+                currentSoc = safeCurrent,
+                targetSoc = safeTarget,
+                chargerPreset = chargerPreset,
+                neededBatteryKwh = 0.0,
+                chargingMinutes = 0,
+                reserveMinutes = safeReserve,
+                totalWindowMinutes = 0,
+                recommendedStartHhMm = targetFinishHhMm,
+                windowEndHhMm = targetFinishHhMm,
+                targetFinishHhMm = targetFinishHhMm,
+                alreadyAtTarget = true,
+                startsImmediatelyWarning = false,
+                shortfallMinutes = 0
+            )
+        }
+
+        val calc = calculate(safeCurrent, safeTarget)
+        val chargingMinutes = calc.estimateFor(chargerPreset)?.estimatedMinutes ?: 1
+        val rawTotal = chargingMinutes + safeReserve
+        // Round up to next 5 minutes so we never undercut the buffer, clamped to valid KCM window [15..1440]
+        val roundedTotalMinutes = (((rawTotal + 4) / 5) * 5).coerceIn(15, 1440)
+
+        val nowZoned = java.time.Instant.ofEpochMilli(nowEpochMs).atZone(zoneId).withSecond(0).withNano(0)
+        val todayTarget = nowZoned.withHour(safeHour).withMinute(safeMinute)
+        val nextTarget = if (todayTarget.isAfter(nowZoned)) todayTarget else todayTarget.plusDays(1)
+        val idealStart = nextTarget.minusMinutes(roundedTotalMinutes.toLong())
+
+        return if (idealStart.isBefore(nowZoned)) {
+            val shortfall = java.time.Duration.between(idealStart, nowZoned).toMinutes().toInt().coerceAtLeast(1)
+            val startNowMinutes = (nowZoned.minute / 5) * 5
+            val startNow = nowZoned.withMinute(startNowMinutes)
+            val endAfterStart = startNow.plusMinutes(roundedTotalMinutes.toLong())
+            TargetFinishPlan(
+                currentSoc = safeCurrent,
+                targetSoc = safeTarget,
+                chargerPreset = chargerPreset,
+                neededBatteryKwh = calc.neededBatteryKwh,
+                chargingMinutes = chargingMinutes,
+                reserveMinutes = safeReserve,
+                totalWindowMinutes = roundedTotalMinutes,
+                recommendedStartHhMm = startNow.format(hhMmFmt),
+                windowEndHhMm = endAfterStart.format(hhMmFmt),
+                targetFinishHhMm = targetFinishHhMm,
+                alreadyAtTarget = false,
+                startsImmediatelyWarning = true,
+                shortfallMinutes = shortfall
+            )
+        } else {
+            TargetFinishPlan(
+                currentSoc = safeCurrent,
+                targetSoc = safeTarget,
+                chargerPreset = chargerPreset,
+                neededBatteryKwh = calc.neededBatteryKwh,
+                chargingMinutes = chargingMinutes,
+                reserveMinutes = safeReserve,
+                totalWindowMinutes = roundedTotalMinutes,
+                recommendedStartHhMm = idealStart.format(hhMmFmt),
+                windowEndHhMm = nextTarget.format(hhMmFmt),
+                targetFinishHhMm = targetFinishHhMm,
+                alreadyAtTarget = false,
+                startsImmediatelyWarning = false,
+                shortfallMinutes = 0
+            )
+        }
+    }
+
+    /** Formats the end clock time (HH:mm) of a charging window given [startHhMm] and [durationMinutes]. */
+    fun formatWindowEndHhMm(startHhMm: String, durationMinutes: Int): String? {
+        if (durationMinutes !in 1..1440) return null
+        val parts = startHhMm.trim().split(":")
+        if (parts.size != 2) return null
+        val h = parts[0].toIntOrNull()?.takeIf { it in 0..23 } ?: return null
+        val m = parts[1].toIntOrNull()?.takeIf { it in 0..59 } ?: return null
+        val total = (h * 60 + m + durationMinutes) % (24 * 60)
+        return String.format(java.util.Locale.US, "%02d:%02d", total / 60, total % 60)
     }
 
     fun formatEstimatedFinishClock(
