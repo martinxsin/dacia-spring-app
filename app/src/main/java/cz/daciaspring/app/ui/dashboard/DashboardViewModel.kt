@@ -4,8 +4,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import cz.daciaspring.app.AppContainer
+import cz.daciaspring.app.BuildConfig
+import cz.daciaspring.app.data.api.GitHubUpdateChecker
 import cz.daciaspring.app.data.api.RateLimitState
 import cz.daciaspring.app.data.api.SpringApiException
+import cz.daciaspring.app.data.api.UpdateCheckResult
 import cz.daciaspring.app.data.api.dto.EvSettingsDto
 import cz.daciaspring.app.data.local.AppSettings
 import cz.daciaspring.app.data.local.VehicleWithSnapshot
@@ -26,6 +29,7 @@ data class DashboardUiState(
     val evSettings: EvSettingsDto? = null,
     val settings: AppSettings = AppSettings(),
     val rateLimitState: RateLimitState = RateLimitState(),
+    val availableUpdate: UpdateCheckResult.UpdateAvailable? = null,
     val isRefreshing: Boolean = false,
     val activeCommandLabel: String? = null,
     val cooldownSecondsRemaining: Int = 0,
@@ -47,7 +51,8 @@ class DashboardViewModel(
         val activeCommandLabel: String? = null,
         val cooldownSecondsRemaining: Int = 0,
         val snackbarMessage: String? = null,
-        val overrideHvacTempC: Double? = null
+        val overrideHvacTempC: Double? = null,
+        val availableUpdate: UpdateCheckResult.UpdateAvailable? = null
     )
 
     val uiState: StateFlow<DashboardUiState> = combine(
@@ -59,12 +64,16 @@ class DashboardViewModel(
         val selected = vehicles.firstOrNull { it.vehicle.vin == settings.selectedVehicleVin }
             ?: vehicles.firstOrNull()
         val parsedEvSettings = container.vehicleRepository.parseEvSettingsOrNull(selected?.snapshot?.evSettingsJson)
+        val visibleUpdate = transient.availableUpdate?.takeIf {
+            it.latestVersion != settings.dismissedUpdateVersion
+        }
         DashboardUiState(
             vehicles = vehicles,
             selectedVehicle = selected,
             evSettings = parsedEvSettings,
             settings = settings,
             rateLimitState = rateLimit,
+            availableUpdate = visibleUpdate,
             isRefreshing = transient.isRefreshing,
             activeCommandLabel = transient.activeCommandLabel,
             cooldownSecondsRemaining = transient.cooldownSecondsRemaining,
@@ -88,6 +97,33 @@ class DashboardViewModel(
                     maybeAutoRefresh(vin, sel.snapshot?.lastFetchedEpochMs ?: 0L, state.settings.autoRefreshMinutes)
                 }
             }
+        }
+        checkAppUpdateSilently()
+    }
+
+    private fun checkAppUpdateSilently() {
+        viewModelScope.launch {
+            val currentSettings = container.settingsStore.currentSettings()
+            val now = System.currentTimeMillis()
+            val twelveHoursMs = 12L * 3_600_000L
+            if (now - currentSettings.lastUpdateCheckEpochMs < twelveHoursMs) return@launch
+
+            val token = container.secretVault.loadStringSecret(GitHubUpdateChecker.VAULT_KEY_GITHUB_TOKEN)
+            val result = container.gitHubUpdateChecker.checkLatestRelease(
+                currentVersion = BuildConfig.VERSION_NAME,
+                githubToken = token
+            )
+            container.settingsStore.setLastUpdateCheckEpochMs(now)
+            if (result is UpdateCheckResult.UpdateAvailable) {
+                _transient.update { it.copy(availableUpdate = result) }
+            }
+        }
+    }
+
+    fun dismissUpdateBanner(version: String) {
+        viewModelScope.launch {
+            container.settingsStore.setDismissedUpdateVersion(version)
+            _transient.update { it.copy(availableUpdate = null) }
         }
     }
 

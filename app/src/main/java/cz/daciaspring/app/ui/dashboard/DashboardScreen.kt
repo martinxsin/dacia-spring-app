@@ -251,6 +251,51 @@ fun DashboardScreen(
                     }
                 } else Unit
 
+                // App update available banner (from GitHub Releases)
+                state.availableUpdate?.let { update ->
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "K dispozici je nová verze v${update.latestVersion}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Text(
+                                text = "Máte verzi v${update.currentVersion}. Stáhněte nové APK z GitHub Releases pro snadnou aktualizaci.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(update.releaseUrl))
+                                        runCatching { context.startActivity(intent) }
+                                    }
+                                ) {
+                                    Text("Stáhnout aktualizaci")
+                                }
+                                TextButton(
+                                    onClick = { viewModel.dismissUpdateBanner(update.latestVersion) }
+                                ) {
+                                    Text("Později")
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Rate-limit circuit breaker banner
                 if (state.rateLimitState.isBlocked()) {
                     val remMin = state.rateLimitState.remainingMinutes()

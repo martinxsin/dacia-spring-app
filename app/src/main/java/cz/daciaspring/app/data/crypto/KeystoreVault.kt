@@ -27,11 +27,15 @@ interface SecretVault {
     fun saveSecrets(accountLocalId: String, secrets: AccountSecrets)
     fun loadSecrets(accountLocalId: String): AccountSecrets?
     fun deleteSecrets(accountLocalId: String)
+    fun saveStringSecret(key: String, value: String)
+    fun loadStringSecret(key: String): String?
+    fun deleteStringSecret(key: String)
 }
 
 /**
  * Encrypts per-account credentials (Gigya login_token, device_ids gmid/ucid, JWT)
- * using an Android Keystore AES-256-GCM key. Account passwords are never stored.
+ * and optional app secrets (e.g. GitHub PAT) using an Android Keystore AES-256-GCM key.
+ * Account passwords are never stored.
  */
 class AndroidKeystoreVault(context: Context) : SecretVault {
 
@@ -40,7 +44,44 @@ class AndroidKeystoreVault(context: Context) : SecretVault {
 
     @Synchronized
     override fun saveSecrets(accountLocalId: String, secrets: AccountSecrets) {
-        val plainBytes = json.encodeToString(secrets).toByteArray(Charsets.UTF_8)
+        saveEncryptedRaw(keyFor(accountLocalId), json.encodeToString(secrets))
+    }
+
+    @Synchronized
+    override fun loadSecrets(accountLocalId: String): AccountSecrets? {
+        val plain = loadEncryptedRaw(keyFor(accountLocalId)) ?: return null
+        return try {
+            json.decodeFromString<AccountSecrets>(plain)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    @Synchronized
+    override fun deleteSecrets(accountLocalId: String) {
+        prefs.edit().remove(keyFor(accountLocalId)).apply()
+    }
+
+    @Synchronized
+    override fun saveStringSecret(key: String, value: String) {
+        val trimmed = value.trim()
+        if (trimmed.isEmpty()) {
+            deleteStringSecret(key)
+        } else {
+            saveEncryptedRaw("str_$key", trimmed)
+        }
+    }
+
+    @Synchronized
+    override fun loadStringSecret(key: String): String? = loadEncryptedRaw("str_$key")
+
+    @Synchronized
+    override fun deleteStringSecret(key: String) {
+        prefs.edit().remove("str_$key").apply()
+    }
+
+    private fun saveEncryptedRaw(prefKey: String, plaintext: String) {
+        val plainBytes = plaintext.toByteArray(Charsets.UTF_8)
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
         val iv = cipher.iv
@@ -52,12 +93,11 @@ class AndroidKeystoreVault(context: Context) : SecretVault {
         System.arraycopy(encrypted, 0, combined, 1 + iv.size, encrypted.size)
 
         val encoded = Base64.getEncoder().encodeToString(combined)
-        prefs.edit().putString(keyFor(accountLocalId), encoded).apply()
+        prefs.edit().putString(prefKey, encoded).apply()
     }
 
-    @Synchronized
-    override fun loadSecrets(accountLocalId: String): AccountSecrets? {
-        val encoded = prefs.getString(keyFor(accountLocalId), null) ?: return null
+    private fun loadEncryptedRaw(prefKey: String): String? {
+        val encoded = prefs.getString(prefKey, null) ?: return null
         return try {
             val combined = Base64.getDecoder().decode(encoded)
             if (combined.size < 2) return null
@@ -69,15 +109,10 @@ class AndroidKeystoreVault(context: Context) : SecretVault {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
             val plainBytes = cipher.doFinal(encrypted)
-            json.decodeFromString<AccountSecrets>(String(plainBytes, Charsets.UTF_8))
+            String(plainBytes, Charsets.UTF_8)
         } catch (_: Exception) {
             null
         }
-    }
-
-    @Synchronized
-    override fun deleteSecrets(accountLocalId: String) {
-        prefs.edit().remove(keyFor(accountLocalId)).apply()
     }
 
     private fun getOrCreateSecretKey(): SecretKey {

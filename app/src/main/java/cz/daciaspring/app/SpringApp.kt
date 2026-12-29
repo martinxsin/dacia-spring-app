@@ -30,6 +30,7 @@ class AppContainer(context: Context) {
     private val okHttpClient = GigyaClient.defaultOkHttpClient()
     val gigyaClient = GigyaClient(diagnosticLogStore, okHttpClient, rateLimitGuard)
     val kamereonClient = KamereonClient(diagnosticLogStore, okHttpClient, rateLimitGuard)
+    val gitHubUpdateChecker = cz.daciaspring.app.data.api.GitHubUpdateChecker(okHttpClient)
 
     val accountRepository = AccountRepository(
         dao = database.springDao(),

@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import cz.daciaspring.app.data.api.ApiConstants
@@ -35,7 +36,11 @@ data class AppSettings(
     /** Last chosen target finish time (HH:mm) for smart backward charging schedule calculation. */
     val targetFinishTimeHhMm: String = "07:00",
     /** Safety buffer in minutes added when backward-calculating charging start time (40 min default). */
-    val targetFinishReserveMinutes: Int = SpringChargeCalculator.DEFAULT_TARGET_RESERVE_MINUTES
+    val targetFinishReserveMinutes: Int = SpringChargeCalculator.DEFAULT_TARGET_RESERVE_MINUTES,
+    /** Timestamp of last automatic GitHub update check. */
+    val lastUpdateCheckEpochMs: Long = 0L,
+    /** Version string dismissed by the user on the dashboard update banner. */
+    val dismissedUpdateVersion: String = ""
 ) {
     val defaultChargerPreset: ChargerPreset
         get() = ChargerPreset.fromId(defaultChargerPresetId)
@@ -63,7 +68,9 @@ class SettingsStore(private val context: Context) {
             defaultChargerPresetId = prefs[KEY_DEFAULT_CHARGER_PRESET] ?: ChargerPreset.DEFAULT.id,
             targetFinishTimeHhMm = prefs[KEY_TARGET_FINISH_TIME] ?: "07:00",
             targetFinishReserveMinutes = prefs[KEY_TARGET_FINISH_RESERVE_MIN]
-                ?: SpringChargeCalculator.DEFAULT_TARGET_RESERVE_MINUTES
+                ?: SpringChargeCalculator.DEFAULT_TARGET_RESERVE_MINUTES,
+            lastUpdateCheckEpochMs = prefs[KEY_LAST_UPDATE_CHECK_MS] ?: 0L,
+            dismissedUpdateVersion = prefs[KEY_DISMISSED_UPDATE_VERSION] ?: ""
         )
     }
 
@@ -111,6 +118,14 @@ class SettingsStore(private val context: Context) {
         context.settingsDataStore.edit { it[KEY_TARGET_FINISH_RESERVE_MIN] = minutes.coerceIn(0, 180) }
     }
 
+    suspend fun setLastUpdateCheckEpochMs(epochMs: Long) {
+        context.settingsDataStore.edit { it[KEY_LAST_UPDATE_CHECK_MS] = epochMs }
+    }
+
+    suspend fun setDismissedUpdateVersion(version: String) {
+        context.settingsDataStore.edit { it[KEY_DISMISSED_UPDATE_VERSION] = version.trim() }
+    }
+
     companion object {
         private val KEY_LOCALE = stringPreferencesKey("locale")
         private val KEY_KAMEREON_API_KEY = stringPreferencesKey("custom_kamereon_api_key")
@@ -122,5 +137,7 @@ class SettingsStore(private val context: Context) {
         private val KEY_DEFAULT_CHARGER_PRESET = stringPreferencesKey("default_charger_preset")
         private val KEY_TARGET_FINISH_TIME = stringPreferencesKey("target_finish_time_hhmm")
         private val KEY_TARGET_FINISH_RESERVE_MIN = intPreferencesKey("target_finish_reserve_min")
+        private val KEY_LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_epoch_ms")
+        private val KEY_DISMISSED_UPDATE_VERSION = stringPreferencesKey("dismissed_update_version")
     }
 }

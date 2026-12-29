@@ -59,11 +59,19 @@ jobs:
           TAG: v${{ steps.version.outputs.version_name }}
           APK_FILE: ${{ steps.version.outputs.apk_file }}
         run: |
+          DOWNLOAD_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${APK_FILE}"
+          NOTES="## ⬇️ Přímé stažení aplikace
+
+👉 [**Stáhnout ${APK_FILE}**](${DOWNLOAD_URL})
+
+1. Klepněte na odkaz výše (nebo v sekci **Assets** níže na \`${APK_FILE}\`).
+2. Otevřete stažený soubor v mobilu a zvolte **Aktualizovat / Instalovat** – všechny účty, tokeny i nastavení zůstanou zachované."
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "${APK_FILE}" --clobber
+            gh release edit "${TAG}" --notes "${NOTES}" --latest
           else
             gh release create "${TAG}" "${APK_FILE}" \
               --title "Spring Control ${TAG}" \
-              --notes "Automaticky sestavené instalovatelné APK (${APK_FILE}). Stáhněte soubor přímo do telefonu bez rozbalování ZIP archivu." \
+              --notes "${NOTES}" \
               --latest
           fi
